@@ -34,6 +34,7 @@ class PnPResult:
     ambiguity_ratio: float
 
     covariance: np.ndarray
+    """[rho, phi] in the target frame, goes into SensorNoise(cam_cov=...) as it is"""
 
     @property
     def is_ambiguous(self) -> bool:
@@ -166,25 +167,25 @@ def _residuals(T: np.ndarray, obj: np.ndarray, img: np.ndarray, camera: Camera) 
 
 
 def _jacobian(T: np.ndarray, obj: np.ndarray, camera: Camera) -> np.ndarray:
-    p_cam = se3.transform_points(T, obj)
-    Jp = camera.project_jacobian(p_cam)
+    # right perturbation, so hat() takes the points in the target frame
+    JpR = camera.project_jacobian(se3.transform_points(T, obj)) @ se3.to_Rt(T)[0]
     J = np.empty((len(obj), 2, 6))
-    J[:, :, :3] = Jp
-    J[:, :, 3:] = -Jp @ se3.hat(p_cam)
+    J[:, :, :3] = JpR
+    J[:, :, 3:] = -JpR @ se3.hat(obj)
     return J.reshape(-1, 6)
 
 
 def _refine(T0: np.ndarray, obj: np.ndarray, img: np.ndarray, camera: Camera) -> np.ndarray:
     def fun(xi: np.ndarray) -> np.ndarray:
-        return _residuals(se3.exp_se3(xi) @ T0, obj, img, camera)
+        return _residuals(T0 @ se3.exp_se3(xi), obj, img, camera)
 
     def jac(xi: np.ndarray) -> np.ndarray:
-        return _jacobian(se3.exp_se3(xi) @ T0, obj, camera) @ se3.left_jacobian(xi)
+        return _jacobian(T0 @ se3.exp_se3(xi), obj, camera) @ se3.right_jacobian(xi)
 
     sol = least_squares(
         fun, np.zeros(6), jac=jac, method="lm", xtol=1e-12, ftol=1e-12, gtol=1e-12
     )
-    return se3.exp_se3(sol.x) @ T0
+    return T0 @ se3.exp_se3(sol.x)
 
 
 def _solution(T: np.ndarray, obj: np.ndarray, img: np.ndarray, camera: Camera) -> PnPSolution:

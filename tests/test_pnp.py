@@ -104,10 +104,20 @@ def test_analytic_jacobian_matches_finite_differences(camera, rng):
             d = np.zeros(6)
             d[k] = h
             num = (
-                _residuals(se3.exp_se3(d) @ T, BOARD, uv, camera)
-                - _residuals(se3.exp_se3(-d) @ T, BOARD, uv, camera)
+                _residuals(T @ se3.exp_se3(d), BOARD, uv, camera)
+                - _residuals(T @ se3.exp_se3(-d), BOARD, uv, camera)
             ) / (2.0 * h)
             assert np.allclose(num, J[:, k], rtol=1e-6, atol=1e-5)
+
+
+def test_jacobian_is_not_the_left_convention(camera, rng):
+    T = place(0.8, 30.0, 20.0)
+    left = _jacobian(T, BOARD, camera) @ se3.adjoint(se3.inverse(T))
+    p_cam = se3.transform_points(T, BOARD)
+    Jp = camera.project_jacobian(p_cam)
+    expect = np.concatenate([Jp, -Jp @ se3.hat(p_cam)], axis=-1).reshape(-1, 6)
+    assert np.allclose(left, expect, rtol=1e-9, atol=1e-9)
+    assert not np.allclose(_jacobian(T, BOARD, camera), expect, rtol=1e-3)
 
 
 def test_chained_jacobian_matches_finite_differences(camera, rng):
@@ -116,13 +126,13 @@ def test_chained_jacobian_matches_finite_differences(camera, rng):
     uv = shoot(camera, T0, BOARD, rng, SIGMA_PX)
     for _ in range(5):
         xi = rng.normal(size=6) * 0.15
-        J = _jacobian(se3.exp_se3(xi) @ T0, BOARD, camera) @ se3.left_jacobian(xi)
+        J = _jacobian(T0 @ se3.exp_se3(xi), BOARD, camera) @ se3.right_jacobian(xi)
         for k in range(6):
             d = np.zeros(6)
             d[k] = h
             num = (
-                _residuals(se3.exp_se3(xi + d) @ T0, BOARD, uv, camera)
-                - _residuals(se3.exp_se3(xi - d) @ T0, BOARD, uv, camera)
+                _residuals(T0 @ se3.exp_se3(xi + d), BOARD, uv, camera)
+                - _residuals(T0 @ se3.exp_se3(xi - d), BOARD, uv, camera)
             ) / (2.0 * h)
             assert np.allclose(num, J[:, k], rtol=1e-5, atol=1e-4)
 
@@ -205,7 +215,10 @@ def test_alternate_is_a_genuine_second_minimum(camera, rng):
 
 
 MC_DRAWS = 2000
-MC_POSE = place(0.45, 50.0, 20.0)
+
+# distance and tilt make the left and right conventions differ by 10x in lateral sigma
+MC_TILT = np.array([0.35, -0.25, 0.15])
+MC_POSE = se3.from_Rt(se3.exp_so3(MC_TILT), np.array([0.0, 0.0, 0.8]))
 
 
 @pytest.fixture(scope="module")
@@ -214,20 +227,39 @@ def monte_carlo():
     rng = np.random.default_rng(SEED)
     clean = shoot(cam, MC_POSE, BOARD)
     analytic = solve_planar_pnp(BOARD, clean, cam, SIGMA_PX).covariance
-    Ad = se3.adjoint(MC_POSE)
-    err = np.empty((MC_DRAWS, 6))
+    inv_true = se3.inverse(MC_POSE)
+    right = np.empty((MC_DRAWS, 6))
+    left = np.empty((MC_DRAWS, 6))
     for i in range(MC_DRAWS):
         uv = clean + rng.normal(scale=SIGMA_PX, size=clean.shape)
         est = solve_planar_pnp(BOARD, uv, cam, SIGMA_PX).best.cam_T_target
-        err[i] = Ad @ se3.log_se3(se3.inverse(MC_POSE) @ est)
-    return analytic, err
+        right[i] = se3.log_se3(inv_true @ est)
+        left[i] = se3.log_se3(est @ inv_true)
+    return analytic, right, left
+
+
+def test_covariance_is_in_the_right_perturbation_frame(monte_carlo):
+    analytic, right, left = monte_carlo
+    cov_right = np.cov(right, rowvar=False)
+    cov_left = np.cov(left, rowvar=False)
+
+    def rel(a, b):
+        return float(np.linalg.norm(a - b) / np.linalg.norm(b))
+
+    lateral = np.sqrt(np.diag(cov_left)[:2] / np.diag(cov_right)[:2])
+    print(f"\nrelative Frobenius error vs sampled right: {rel(analytic, cov_right):.3f}")
+    print(f"relative Frobenius error vs sampled left:  {rel(analytic, cov_left):.3f}")
+    print(f"left/right lateral translation sigma ratio: {np.array2string(lateral, precision=1)}")
+    assert np.all(lateral > 10.0), "geometry no longer discriminates the two conventions"
+    assert rel(analytic, cov_right) < 0.15
+    assert rel(analytic, cov_left) > 0.5
 
 
 def test_covariance_matches_the_monte_carlo_spread(monte_carlo):
     # Marchenko-Pastur support for 6 dims and 2000 draws is [0.89, 1.11]
-    analytic, err = monte_carlo
+    analytic, right, _ = monte_carlo
     L = np.linalg.cholesky(analytic)
-    sample = np.cov(err, rowvar=False)
+    sample = np.cov(right, rowvar=False)
     whitened = np.linalg.solve(L, np.linalg.solve(L, sample).T).T
     ev = np.sort(np.linalg.eigvalsh(whitened))
     print(f"\nwhitened eigenvalues: {np.array2string(ev, precision=4)}")
@@ -236,17 +268,28 @@ def test_covariance_matches_the_monte_carlo_spread(monte_carlo):
 
 
 def test_nees_is_six(monte_carlo):
-    analytic, err = monte_carlo
-    nees = float(np.einsum("ij,jk,ik->i", err, np.linalg.inv(analytic), err).mean())
+    analytic, right, _ = monte_carlo
+    nees = float(np.einsum("ij,jk,ik->i", right, np.linalg.inv(analytic), right).mean())
     lo, hi = chi2.ppf([0.005, 0.995], 6 * MC_DRAWS) / MC_DRAWS
     print(f"NEES = {nees:.4f}   99% acceptance [{lo:.4f}, {hi:.4f}]   n={MC_DRAWS}")
     assert lo < nees < hi
 
 
 def test_estimator_is_unbiased(monte_carlo):
-    analytic, err = monte_carlo
-    z = err.mean(axis=0) / np.sqrt(np.diag(analytic) / MC_DRAWS)
+    analytic, right, _ = monte_carlo
+    z = right.mean(axis=0) / np.sqrt(np.diag(analytic) / MC_DRAWS)
     assert np.all(np.abs(z) < 4.0), f"bias in units of the standard error: {z}"
+
+
+def test_quoted_magnitudes_are_frame_independent(camera):
+    T = place(0.8, 30.0, 20.0)
+    cov = solve_planar_pnp(BOARD, shoot(camera, T, BOARD), camera, SIGMA_PX).covariance
+    Ad = se3.adjoint(T)
+    left = Ad @ cov @ Ad.T
+    A = np.hstack([np.eye(3), -se3.hat(se3.to_Rt(T)[1])])
+    assert np.isclose(np.trace(cov[:3, :3]), np.trace(A @ left @ A.T), rtol=1e-9)
+    assert np.isclose(np.trace(cov[3:, 3:]), np.trace(left[3:, 3:]), rtol=1e-9)
+    assert not np.isclose(np.trace(cov[:3, :3]), np.trace(left[:3, :3]), rtol=0.5)
 
 
 def test_covariance_scales_with_the_quoted_pixel_noise(camera):
@@ -303,9 +346,9 @@ def test_reported_sigma_for_the_readme_board(camera):
         for tilt in (0.0, 30.0):
             T = place(d, tilt)
             res = solve_planar_pnp(BOARD, shoot(camera, T, BOARD), camera, SIGMA_PX)
-            A = np.hstack([np.eye(3), -se3.hat(se3.to_Rt(T)[1])])
-            rot_mdeg = np.degrees(np.sqrt(np.trace(res.covariance[3:, 3:]))) * 1e3
-            pos_mm = np.sqrt(np.trace(A @ res.covariance @ A.T)) * 1e3
+            cov = res.covariance
+            rot_mdeg = np.degrees(np.sqrt(np.trace(cov[3:, 3:]))) * 1e3
+            pos_mm = np.sqrt(np.trace(cov[:3, :3])) * 1e3
             out[d, tilt] = (rot_mdeg, pos_mm)
             print(f"{d:4.1f} m  {tilt:4.0f}   {rot_mdeg:14.1f}   {pos_mm:14.4f}   "
                   f"{res.ambiguity_ratio:.3g}")
