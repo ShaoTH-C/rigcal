@@ -46,12 +46,12 @@ def _check_motions(motions: MotionSet, method: str) -> MotionSet:
     return motions
 
 
-def _warn_degenerate(method: str, what: str, ratio: float) -> None:
+def _warn_degenerate(method: str, what: str, detail: str) -> None:
     warnings.warn(
-        f"{method}: the {what} is rank deficient (smallest/largest singular value "
-        f"{ratio:.1e}). At least one degree of freedom of X is not constrained by these "
-        "motions and what comes back for it is an arbitrary minimum-norm choice. Add a "
-        "motion whose rotation axis is not parallel to the others.",
+        f"{method}: {what} ({detail}). At least one degree of freedom of X is not "
+        "constrained by these motions, and what comes back for it is an arbitrary "
+        "minimum-norm choice reported with the same confidence as the rest. Add a motion "
+        "whose rotation axis is not parallel to the others.",
         DegenerateMotionWarning,
         stacklevel=3,
     )
@@ -61,7 +61,7 @@ def _rank_cut(smax: float, smin: float, floor: float, method: str, what: str) ->
     top = max(smax, floor)
     cut = _RANK_TOL * top
     if smin <= cut:
-        _warn_degenerate(method, what, smin / top)
+        _warn_degenerate(method, f"the {what} is rank deficient", f"rank ratio {smin / top:.1e}")
     return cut
 
 
@@ -139,8 +139,8 @@ def _tsai_vectors(R: np.ndarray) -> np.ndarray:
 
 
 def tsai(motions: MotionSet, filter_motions: bool = False) -> np.ndarray:
-    motions = _check_motions(motions, "tsai_filtered" if filter_motions else "tsai")
     name = "tsai_filtered" if filter_motions else "tsai"
+    motions = _check_motions(motions, name)
     P_A = _tsai_vectors(se3.to_Rt(motions.A)[0])
     P_B = _tsai_vectors(se3.to_Rt(motions.B)[0])
 
@@ -159,7 +159,13 @@ def tsai(motions: MotionSet, filter_motions: bool = False) -> np.ndarray:
 
     S = se3.hat(P_A + P_B).reshape(-1, 3)
     rhs = (P_B - P_A).reshape(-1)
-    P_prime = _solve_lstsq(S, rhs, name, "rotation system Skew(P_A + P_B) P' = P_B - P_A")
+    P_prime = _solve_lstsq(
+        S,
+        rhs,
+        name,
+        "rotation system Skew(P_A + P_B) P' = P_B - P_A",
+        np.sqrt(len(motions)),
+    )
 
     P = 2.0 * P_prime / np.sqrt(1.0 + P_prime @ P_prime)
     q = np.concatenate([[np.sqrt(1.0 - 0.25 * (P @ P))], 0.5 * P])
@@ -179,8 +185,13 @@ def park(motions: MotionSet) -> np.ndarray:
 
     w, Q = np.linalg.eigh(M.T @ M)
     s = np.sqrt(np.clip(w, 0.0, None))
-    if s[-1] <= 0.0 or s[0] <= _RANK_TOL * s[-1]:
-        _warn_degenerate("park", "axis correlation M = sum beta_i alpha_i^T", 0.0)
+    # rank 2 is enough for a unique R_X, hence the middle one
+    cut = _rank_cut(
+        s[-1], s[1], float(len(motions)), "park", "axis correlation M = sum beta_i alpha_i^T"
+    )
+    if s[-1] <= cut:
+        R_X = np.eye(3)
+    elif s[0] <= cut:
         R_X = se3.project_so3(M.T)
     else:
         R_X = se3.project_so3((Q * (1.0 / s)) @ Q.T @ M.T)
@@ -195,8 +206,14 @@ def horaud(motions: MotionSet) -> np.ndarray:
     acc = np.einsum("mij,mik->jk", D, D)
 
     w, V = np.linalg.eigh(acc)
-    if w[-1] <= 0.0 or w[1] <= _RANK_TOL * w[-1]:
-        _warn_degenerate("horaud", "quaternion form sum (Q - W)^T (Q - W)", 0.0)
+    s = np.sqrt(np.clip(w, 0.0, None))
+    _rank_cut(
+        s[-1],
+        s[1],
+        np.sqrt(len(motions)),
+        "horaud",
+        "quaternion form sum (Q - W)^T (Q - W), whose null space must be 1-dimensional",
+    )
     R_X = se3.quat_to_rot(V[:, 0], scalar_first=True)
     return se3.from_Rt(R_X, _solve_translation(motions, R_X, "horaud"))
 
@@ -220,13 +237,21 @@ def andreff(motions: MotionSet) -> np.ndarray:
     M = np.concatenate([top, bottom], axis=1).reshape(12 * m, 12)
     rhs = np.concatenate([np.zeros((m, 9)), t_A / scale], axis=1).reshape(-1)
 
-    x = _solve_lstsq(M, rhs, "andreff", "Kronecker system [I9 - R_A (x) R_B ; I3 (x) t_B^T]")
+    x = _solve_lstsq(
+        M,
+        rhs,
+        "andreff",
+        "Kronecker system [I9 - R_A (x) R_B ; I3 (x) t_B^T]",
+        np.sqrt(m),
+    )
     V = x[:9].reshape(3, 3)
     det = float(np.linalg.det(V))
     if abs(det) > _TINY:
         V = V * (np.sign(det) / abs(det) ** (1.0 / 3.0))
     else:
-        _warn_degenerate("andreff", f"recovered rotation block (det = {det:.1e})", 0.0)
+        _warn_degenerate(
+            "andreff", "the recovered rotation block is singular", f"det = {det:.1e}"
+        )
     return se3.from_Rt(se3.project_so3(V), x[9:] * scale)
 
 
@@ -262,8 +287,7 @@ def daniilidis(motions: MotionSet) -> np.ndarray:
     S[:, 3:, 5:8] = se3.hat(a + b)
 
     _, sv, Vt = np.linalg.svd(S.reshape(6 * m, 8), full_matrices=False)
-    if sv[0] <= 0.0 or sv[5] <= _RANK_TOL * sv[0]:
-        _warn_degenerate("daniilidis", "screw system T (rank 6 expected)", 0.0)
+    _rank_cut(sv[0], sv[5], np.sqrt(m), "daniilidis", "screw system T, whose rank must be 6")
     u1, v1 = Vt[6, :4], Vt[6, 4:]
     u2, v2 = Vt[7, :4], Vt[7, 4:]
 

@@ -6,7 +6,6 @@ import numpy as np
 
 from .. import se3
 from ..data import PoseSet
-from . import register_pose_solver
 
 __all__ = ["MIN_SHOTS", "SOLVERS", "dornaika", "li", "shah", "solve_translations"]
 
@@ -35,9 +34,10 @@ def solve_translations(
     if s[-1] <= rcond * s[0]:
         raise ValueError(
             f"the translation system is rank {int(np.sum(s > rcond * s[0]))} of 6: the "
-            f"{n} shots do not pin down t_X in every direction. Every relative rotation "
-            "shares an axis (a wrist that only rolls, or a turntable), which leaves t_X free "
-            "along it. Add shots that rotate about a second axis."
+            f"{n} shots do not pin down t_X in every direction. Either every relative "
+            "rotation shares one axis (a wrist that only rolls, a turntable), which leaves "
+            "t_X free along it, or the shots do not rotate at all, which leaves it free "
+            "entirely. Add shots that rotate, about at least two different axes."
         )
     x = Vt.T @ ((U.T @ rhs) / s)
     return x[:3], x[3:]
@@ -194,6 +194,3 @@ SOLVERS: dict[str, Callable[[PoseSet], tuple[np.ndarray, np.ndarray]]] = {
     "li": li,
     "dornaika": dornaika,
 }
-
-for _name, _fn in SOLVERS.items():
-    register_pose_solver(_name, _fn)

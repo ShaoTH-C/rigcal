@@ -43,6 +43,14 @@ def register_pose_solver(
     POSE_SOLVERS[name] = fn
 
 
+# down here because a solver module may call register_* on import
+from .motion import SOLVERS as _MOTION  # noqa: E402
+from .pose import SOLVERS as _POSE  # noqa: E402
+
+MOTION_SOLVERS.update(_MOTION)
+POSE_SOLVERS.update(_POSE)
+
+
 def list_methods() -> list[str]:
     return sorted(MOTION_SOLVERS) + sorted(POSE_SOLVERS)
 
