@@ -289,6 +289,35 @@ def test_plan_never_suggests_the_same_view_twice(capsys, tmp_path):
     assert len(set(views)) == 5
 
 
+def test_plan_gains_stay_finite_on_an_exactly_degenerate_session(capsys, tmp_path):
+    # with an absolute prior of 1e-9 the gain came out +inf at 0.05 mm
+    exact = sim.session(
+        np.random.default_rng(0),
+        n=12,
+        views="turntable",
+        noise=sim.NoiseModel(cam_rot_deg=0.0, cam_trans_mm=0.0),
+    )
+    poses = tmp_path / "exact.json"
+    io.save_poses(exact.poses, poses)
+
+    code, text, _ = _run(capsys, "plan", str(poses), "-k", "3", "--cam-trans-mm", "0.05")
+
+    assert code == 0
+    gains = [float(g) for g in re.findall(r"gain\s+([-+\d.]+) nats", text)]
+    assert len(gains) == 3
+    assert all(np.isfinite(g) and g > 0 for g in gains)
+    assert "rank 5 of 6" in text
+    assert "[restores a direction the shots cannot see]" in text
+
+
+def test_plan_only_flags_a_gain_the_prior_is_holding_up(capsys, tmp_path):
+    _, poses, _ = _demo(capsys, tmp_path, "turntable", shots=12)
+    code, text, _ = _run(capsys, "plan", str(poses), "-k", "2", "--criterion", "a")
+
+    assert code == 0
+    assert "restores a direction" not in text
+
+
 @pytest.mark.parametrize("criterion", ("d", "a", "e"))
 def test_plan_runs_every_criterion(capsys, tmp_path, criterion):
     _, poses, _ = _demo(capsys, tmp_path, shots=8)

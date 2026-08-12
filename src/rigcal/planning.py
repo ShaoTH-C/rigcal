@@ -10,11 +10,13 @@ __all__ = [
     "d_optimality",
     "a_optimality",
     "e_optimality",
+    "prior_matrix",
     "score_candidate",
     "next_best_motion",
     "greedy_plan",
     "suggest_views",
     "CRITERIA",
+    "PRIOR",
 ]
 
 CRITERIA: tuple[str, ...] = ("d", "a", "e")
@@ -23,6 +25,8 @@ PRIOR = 1e-9
 
 # a lost direction comes out at +-1e-15 instead of 0
 _RANK_TOL = 1e-12
+
+_MIN_PRIOR = 10.0 * _RANK_TOL
 
 _EIG_NOISE = 64.0 * np.finfo(float).eps
 
@@ -139,8 +143,14 @@ def _inverse_pd(M: np.ndarray) -> np.ndarray | None:
     return None if _spectrum(M)[1] else np.linalg.inv(M)
 
 
-def _prior_matrix(prior: float, design: np.ndarray) -> np.ndarray:
+def prior_matrix(prior: float, design: np.ndarray) -> np.ndarray:
+    # a fixed prior drops below _RANK_TOL as the design grows
     return (prior * max(1.0, float(np.trace(design)) / 6.0)) * _EYE6
+
+
+def _plan_criterion(criterion: str, design: np.ndarray) -> str:
+    # tr(M^-1) is all prior until the design has full rank
+    return "d" if criterion == "a" and _spectrum(design)[1] else criterion
 
 
 def _gains(info: np.ndarray, U: np.ndarray, criterion: str) -> np.ndarray:
@@ -189,7 +199,8 @@ def next_best_motion(poses, candidates, criterion: str = "d", sigma=None) -> int
     L = _whitener(sigma)
     design = information(poses.motions("all"), sigma)
     U = _pair_update(poses.B, _mount_to_B(candidates, poses.mount), L)
-    return int(np.argmax(_gains(design + _prior_matrix(PRIOR, design), U, criterion)))
+    info = design + prior_matrix(PRIOR, design)
+    return int(np.argmax(_gains(info, U, _plan_criterion(criterion, design))))
 
 
 def greedy_plan(
@@ -201,11 +212,15 @@ def greedy_plan(
     mount: Mount = "eye_in_hand",
     prior: float = PRIOR,
 ) -> np.ndarray:
+    """A shot adds nothing to {} but something to {a}, so not submodular and no (1 - 1/e) bound"""
     _check_criterion(criterion)
-    if prior <= 0.0:
+    if prior < _MIN_PRIOR:
         raise ValueError(
-            f"prior must be positive, got {prior}: an all-zero starting information matrix has "
-            "log det -inf and every candidate would score the same forever"
+            f"prior must be positive and at least {_MIN_PRIOR:g}, got {prior}: at zero the "
+            "starting information matrix has log det -inf and every candidate scores the same "
+            f"forever, and below {_MIN_PRIOR:g} the regulariser falls under the rank tolerance "
+            f"{_RANK_TOL:g}, so a rank-deficient round reads as singular and every candidate that "
+            f"restores rank ties at +inf. Leave it at the default {PRIOR:g}."
         )
     B = _mount_to_B(candidates, mount)
     n = len(B)
@@ -220,8 +235,9 @@ def greedy_plan(
 
     for step in range(k):
         idx = np.flatnonzero(alive)
-        info = design + _prior_matrix(prior, design)
-        pick = int(idx[np.argmax(_gains(info, pending[idx], criterion))])
+        info = design + prior_matrix(prior, design)
+        gains = _gains(info, pending[idx], _plan_criterion(criterion, design))
+        pick = int(idx[np.argmax(gains)])
         chosen[step] = pick
         alive[pick] = False
         design = design + pending[pick]

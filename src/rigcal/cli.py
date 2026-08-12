@@ -103,13 +103,16 @@ def _plan(args) -> tuple[str, int]:
         "",
     ]
     current, remaining = poses, pool
-    value = _value(current, sigma, args.criterion)
+    M = _information(current, sigma)
+    value = _value(M, args.criterion)
     for step in range(args.k):
         pick = planning.next_best_motion(current, remaining, args.criterion, sigma)
         view = remaining[pick]
         axis, angle = _relative_motion(current, view)
+        held = _prior_held(M)
         nxt = _with_view(current, view)
-        improved = _value(nxt, sigma, args.criterion)
+        M = _information(nxt, sigma)
+        improved = _value(M, args.criterion)
         gain, value = improved - value, improved
 
         R, t = se3.to_Rt(view)
@@ -118,7 +121,8 @@ def _plan(args) -> tuple[str, int]:
             f"rot {np.degrees(se3.rotation_angle(R)):.1f} deg about {_vec(_axis_of(R), 2)}",
             f"     move   {np.degrees(angle):.1f} deg about {_vec(axis, 2)} in {frame} frame, "
             f"from the shot before it",
-            f"     gain   {gain:+.3f} {_CRITERION_UNITS[args.criterion]}",
+            f"     gain   {gain:+.3f} {_CRITERION_UNITS[args.criterion]}"
+            + ("   [restores a direction the shots cannot see]" if held else ""),
         ]
         current = nxt
         remaining = np.delete(remaining, pick, axis=0)
@@ -250,9 +254,16 @@ def _with_view(poses: PoseSet, view: np.ndarray) -> PoseSet:
     )
 
 
-def _value(poses: PoseSet, sigma, criterion: str) -> float:
-    M = planning.information(poses.motions("all"), sigma) + planning.PRIOR * np.eye(6)
-    return float(_CRITERION[criterion](M))
+def _information(poses: PoseSet, sigma) -> np.ndarray:
+    return planning.information(poses.motions("all"), sigma)
+
+
+def _value(M: np.ndarray, criterion: str) -> float:
+    return float(_CRITERION[criterion](M + planning.prior_matrix(planning.PRIOR, M)))
+
+
+def _prior_held(M: np.ndarray) -> bool:
+    return not np.isfinite(planning.d_optimality(M))
 
 
 def _relative_motion(poses: PoseSet, view: np.ndarray) -> tuple[np.ndarray, float]:

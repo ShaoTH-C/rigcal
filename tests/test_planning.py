@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import numpy as np
 import pytest
+from scipy.stats import spearmanr
 
 from rigcal import planning, se3, sim
 from rigcal.data import MotionSet, PoseSet
@@ -16,6 +17,12 @@ from rigcal.planning import (
     suggest_views,
 )
 from rigcal.solvers import mle
+from rigcal.uncertainty import (
+    SensorNoise,
+    motion_residual_blocks,
+    motion_residual_covariance,
+    sandwich_covariance,
+)
 
 DEG = np.pi / 180.0
 
@@ -57,7 +64,7 @@ def _all_pairs(B):
 
 
 def _regularised(info):
-    return info + planning._prior_matrix(planning.PRIOR, info)
+    return info + planning.prior_matrix(planning.PRIOR, info)
 
 
 @pytest.mark.parametrize("sigma", [None, SIGMA, (2e-3, 0.2 * DEG)])
@@ -260,10 +267,11 @@ def test_greedy_plan_beats_random_subsets_on_its_own_criterion(rng):
     assert planned > max(draws)
 
 
-def test_greedy_plan_scores_candidates_against_every_shot_already_chosen(rng):
-    pool = suggest_views(rng, 12)
+@pytest.mark.parametrize("seed", [0, 1, 2])
+def test_greedy_plan_scores_candidates_against_every_shot_already_chosen(seed):
+    pool = suggest_views(np.random.default_rng(seed), 20)
     B = se3.inverse(pool)
-    k = 4
+    k = 6
     plan = greedy_plan(pool, k, "d", SIGMA)
 
     for s in range(1, k):
@@ -335,6 +343,92 @@ def test_greedy_plan_grows_monotonically(rng):
         prev = value
 
 
+def test_e_optimality_is_blind_for_two_rounds_and_does_not_pretend_otherwise(rng):
+    pool = suggest_views(rng, 40)
+    B = planning._mount_to_B(pool, "eye_in_hand")
+    info = _regularised(np.zeros((6, 6)))
+    U = planning._pair_update(B[:1], B, _whitener(SIGMA))[1:]
+
+    raw = np.min(np.linalg.eigvalsh(info + U), axis=-1) - np.min(np.linalg.eigvalsh(info))
+    print(f"\nround-2 lambda_min gains: spread {np.ptp(raw):.2e} over {len(U)} candidates")
+
+    assert np.all(np.linalg.matrix_rank(U, tol=1e-9) == 4)
+    assert np.ptp(raw) < 1e-12
+    assert np.array_equal(planning._gains(info, U, "e"), planning._gains(info, U, "d"))
+    assert planning._gains(info, U[:1], "e")[0] == pytest.approx(raw[0], abs=1e-15)
+
+
+def test_a_sigma_in_the_same_unit_makes_the_plan_unit_invariant(rng):
+    pool = suggest_views(rng, 40)
+    mm = pool.copy()
+    mm[:, :3, 3] *= 1000.0
+
+    for criterion in ("d", "a", "e"):
+        a = greedy_plan(pool, 6, criterion, SIGMA)
+        b = greedy_plan(mm, 6, criterion, (SIGMA[0] * 1000.0, SIGMA[1]))
+        assert np.array_equal(a, b), criterion
+
+
+def test_a_optimality_has_no_signal_while_the_prior_holds_a_direction_open(rng):
+    pool = suggest_views(rng, 40)
+    mm = pool.copy()
+    mm[:, :3, 3] *= 1000.0
+
+    def round_two(views, sigma):
+        B = planning._mount_to_B(views, "eye_in_hand")
+        return _regularised(np.zeros((6, 6))), planning._pair_update(B[:1], B, _whitener(sigma))[1:]
+
+    args_m = round_two(pool, SIGMA)
+    args_mm = round_two(mm, (SIGMA[0] * 1000.0, SIGMA[1]))
+    assert np.allclose(args_m[1], args_mm[1], rtol=1e-12)
+
+    noise = {}
+    for criterion in ("a", "d"):
+        a, b = planning._gains(*args_m, criterion), planning._gains(*args_mm, criterion)
+        noise[criterion] = np.max(np.abs(a - b)) / np.ptp(a)
+    print(f"\nround-2 unit disagreement as a fraction of the deciding spread: "
+          f"A {noise['a']:.3f}, log det {noise['d']:.2e}")
+
+    assert noise["a"] > 0.1
+    assert noise["d"] < 1e-6
+    assert planning._plan_criterion("a", np.zeros((6, 6))) == "d"
+    assert planning._plan_criterion("a", np.eye(6)) == "a"
+    assert planning._plan_criterion("e", np.zeros((6, 6))) == "e"
+
+
+@pytest.mark.parametrize("unit", [1.0, 100.0, 1000.0])
+def test_planning_without_a_sigma_still_makes_a_choice(unit):
+    rng = np.random.default_rng(0)
+    rig = sim.make_rig(rng)
+    poses = sim.poses_from_views(rig, sim.turntable_views(rng, 8, axis=(0.0, 0.0, 1.0)))
+    pool = suggest_views(rng, 40)
+
+    def rescale(T):
+        out = T.copy()
+        out[..., :3, 3] *= unit
+        return out
+
+    scaled = PoseSet(
+        rescale(poses.base_T_gripper), rescale(poses.cam_T_target), mount=poses.mount
+    )
+    candidates = rescale(pool)
+
+    design = information(scaled.motions("all"), None)
+    assert d_optimality(design) == -np.inf
+    U = planning._pair_update(scaled.B, planning._mount_to_B(candidates, scaled.mount), np.eye(6))
+    gains = planning._gains(_regularised(design), U, "d")
+    assert np.all(np.isfinite(gains))
+    assert len(np.unique(gains)) == len(pool)
+
+    pick = next_best_motion(scaled, candidates, "d")
+    after = se3.inverse(np.concatenate([scaled.cam_T_target, candidates[pick : pick + 1]]))
+    print(
+        f"\nunit x{unit:g}: lambda_max {np.linalg.eigvalsh(design)[-1]:.3e}, chose #{pick}, "
+        f"log det -inf -> {d_optimality(information(_all_pairs(after), None)):.2f}"
+    )
+    assert np.isfinite(d_optimality(information(_all_pairs(after), None)))
+
+
 @pytest.mark.parametrize("seed", [0, 3, 7])
 def test_next_best_motion_breaks_a_turntable_degeneracy(seed):
     rng = np.random.default_rng(seed)
@@ -369,6 +463,49 @@ def test_next_best_motion_breaks_a_turntable_degeneracy(seed):
     assert rank >= 0.75 * len(pool)
     assert np.isfinite(d_optimality(fixed))
     assert e_optimality(fixed) > 1.0
+
+
+def test_the_unwhitened_inverse_is_not_an_error_bar():
+    rng = np.random.default_rng(0)
+    rig = sim.make_rig(rng)
+    poses = sim.poses_from_views(rig, sim.orbit_views(rng, 8))
+    motions = poses.motions("all")
+    sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
+
+    planner = np.linalg.inv(information(motions, SIGMA, whiten=False))
+    J = mle.jacobian_axxb(rig.X, motions)
+    W = np.linalg.inv(motion_residual_blocks(poses, motions, rig.X, sensor))
+    honest = sandwich_covariance(J, W, motion_residual_covariance(poses, motions, rig.X, sensor))
+
+    ratio = np.sqrt(np.diag(honest) / np.diag(planner))
+    print("\ninv(M) vs the sandwich covariance, per-axis sigma ratio: "
+          + " ".join(f"{r:.2f}" for r in ratio))
+
+    assert np.all(ratio > 2.0)
+    bare = mle.refine(motions, rig.X, sigma=SIGMA, auto_weight=False)
+    assert np.allclose(bare.cov, planner, rtol=1e-10)
+    assert any("optimistic" in w for w in bare.warnings)
+
+
+def test_the_criterion_ranks_designs_like_the_correct_covariance():
+    rng = np.random.default_rng(7)
+    rig = sim.make_rig(rng)
+    pool = suggest_views(rng, 200)
+    sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
+
+    criterion, honest = [], []
+    for _ in range(40):
+        poses = sim.poses_from_views(rig, pool[rng.choice(len(pool), size=8, replace=False)])
+        motions = poses.motions("all")
+        criterion.append(d_optimality(information(motions, SIGMA)))
+        J = mle.jacobian_axxb(rig.X, motions)
+        W = np.linalg.inv(motion_residual_blocks(poses, motions, rig.X, sensor))
+        S = motion_residual_covariance(poses, motions, rig.X, sensor)
+        honest.append(-np.linalg.slogdet(sandwich_covariance(J, W, S))[1])
+
+    rho = float(spearmanr(criterion, honest).statistic)
+    print(f"\nspearman(whitened log det, -log det of the sandwich covariance) = {rho:.3f}")
+    assert rho > 0.9
 
 
 def test_planned_beats_random_calibration_error():
@@ -412,28 +549,71 @@ def test_planned_beats_random_calibration_error():
     assert ratio[0] < 1.5
 
 
-def test_suggest_views_are_visible(rng):
-    views = suggest_views(rng, 300, distance_m=(0.35, 0.9), offaxis_deg=15.0, tilt_deg=40.0)
+def test_suggest_views_fill_the_box_they_promise(rng):
+    n = 2000
+    lo, hi, cap, tmax = 0.35, 0.9, 15.0, 40.0
+    views = suggest_views(rng, n, distance_m=(lo, hi), offaxis_deg=cap, tilt_deg=tmax)
     R, t = se3.to_Rt(views)
 
     d = np.linalg.norm(t, axis=-1)
-    assert np.all((d >= 0.35 - 1e-12) & (d <= 0.9 + 1e-12))
-
     los = t / d[:, None]
     offaxis = np.degrees(np.arccos(np.clip(los[:, 2], -1.0, 1.0)))
-    assert np.all(offaxis <= 15.0 + 1e-9)
+    tilt = np.degrees(np.arccos(np.clip(np.sum(R[:, :, 2] * -los, axis=-1), -1.0, 1.0)))
 
-    normal = R[:, :, 2]
-    tilt = np.degrees(np.arccos(np.clip(np.sum(normal * -los, axis=-1), -1.0, 1.0)))
-    assert np.all(tilt <= 40.0 + 1e-9)
+    assert np.all((d >= lo - 1e-12) & (d <= hi + 1e-12))
+    assert np.all(offaxis <= cap + 1e-9)
+    assert np.all(tilt <= tmax + 1e-9)
+
+    assert np.ptp(d) > 0.95 * (hi - lo)
+    assert np.mean(d) == pytest.approx(0.5 * (lo + hi), abs=0.02)
+
+    # uniform over the disc, so the mean is 2/3 of the limit
+    assert np.max(tilt) > 0.95 * tmax
+    assert np.mean(tilt) == pytest.approx(2.0 * tmax / 3.0, abs=1.0)
+
+    u = (np.cos(np.radians(offaxis)) - np.cos(cap * DEG)) / (1.0 - np.cos(cap * DEG))
+    counts = np.histogram(u, bins=10, range=(0.0, 1.0))[0]
+    assert np.max(np.abs(counts / n - 0.1)) < 0.025
+    assert np.mean(offaxis) == pytest.approx(2.0 * cap / 3.0, abs=0.5)
 
 
-def test_suggest_views_spread_the_rotation_axes(rng):
-    views = suggest_views(rng, 60)
-    B = se3.inverse(views)
-    motions = se3.inverse(B[:1]) @ B[1:]
-    axes = _axes(motions)
-    assert np.ptp(_angle_to(axes, np.array([0.0, 0.0, 1.0]))) > 45.0
+def test_suggest_views_roll_spreads_the_board_in_plane(rng):
+    n = 400
+    views = suggest_views(rng, n, tilt_deg=0.0, roll_deg=180.0)
+    R, t = se3.to_Rt(views)
+    ray = t / np.linalg.norm(t, axis=-1, keepdims=True)
+    roll = se3.log_so3(np.swapaxes(planning._look_at(-ray), -1, -2) @ R)
+
+    assert np.max(np.abs(roll[:, :2])) < 1e-9
+    assert np.ptp(roll[:, 2]) > 0.95 * 2.0 * np.pi
+    counts = np.histogram(roll[:, 2], bins=8, range=(-np.pi, np.pi))[0]
+    assert np.min(counts) > 0.5 * n / 8
+
+
+def test_tilt_buys_the_pool_its_information_and_roll_does_not():
+    def measure(**kw):
+        nats, median = [], []
+        for seed in range(6):
+            pool = suggest_views(np.random.default_rng(seed), 80, **kw)
+            motions = _all_pairs(se3.inverse(pool)[greedy_plan(pool, 8, "d", SIGMA)])
+            nats.append(d_optimality(information(motions, SIGMA)))
+            median.append(np.median(_angle_to(_axes(motions), np.array([0.0, 0.0, 1.0]))))
+        return np.mean(nats), np.ptp(nats), np.mean(median)
+
+    tilted = measure(tilt_deg=40.0)
+    flat = measure(tilt_deg=0.0)
+    unrolled = measure(tilt_deg=40.0, roll_deg=0.0)
+    print(
+        f"\ngreedy-8 log det, mean of 6 pools of 80"
+        f"\n  tilt 40 roll 180  {tilted[0]:.3f} nats   axes {tilted[2]:.1f} deg off the optical"
+        f" axis   (pool-to-pool spread {tilted[1]:.3f})"
+        f"\n  tilt  0 roll 180  {flat[0]:.3f} nats   axes {flat[2]:.1f} deg"
+        f"\n  tilt 40 roll   0  {unrolled[0]:.3f} nats   axes {unrolled[2]:.1f} deg"
+    )
+
+    assert tilted[0] - flat[0] > 4.0
+    assert tilted[2] > 2.0 * flat[2]
+    assert abs(tilted[0] - unrolled[0]) < 0.5
 
 
 def test_suggest_views_are_deterministic_in_the_generator():
@@ -481,10 +661,11 @@ def test_greedy_plan_rejects_impossible_k(rng, k):
         greedy_plan(pool, k, "d", SIGMA)
 
 
-def test_greedy_plan_rejects_a_zero_prior(rng):
+@pytest.mark.parametrize("prior", [0.0, 1e-12])
+def test_greedy_plan_rejects_a_prior_it_cannot_regularise_with(rng, prior):
     pool = suggest_views(rng, 10)
     with pytest.raises(ValueError, match="prior must be positive"):
-        greedy_plan(pool, 3, "d", SIGMA, prior=0.0)
+        greedy_plan(pool, 3, "d", SIGMA, prior=prior)
 
 
 def test_unknown_mount_is_rejected(rng):
@@ -493,11 +674,17 @@ def test_unknown_mount_is_rejected(rng):
         greedy_plan(pool, 3, "d", SIGMA, mount="eye_on_stick")
 
 
-def test_mount_changes_the_answer(rng):
+def test_the_mount_is_exactly_the_other_mount_inverted(rng):
     pool = suggest_views(rng, 40)
+    rig = sim.make_rig(rng)
+
+    for mount in ("eye_in_hand", "eye_to_hand"):
+        poses = sim.poses_from_views(sim.Rig(rig.X, rig.Z, mount), pool)
+        assert np.allclose(planning._mount_to_B(pool, mount), poses.B)
+
     a = greedy_plan(pool, 6, "d", SIGMA, mount="eye_in_hand")
-    b = greedy_plan(pool, 6, "d", SIGMA, mount="eye_to_hand")
-    assert not np.array_equal(a, b)
+    assert np.array_equal(a, greedy_plan(se3.inverse(pool), 6, "d", SIGMA, mount="eye_to_hand"))
+    assert not np.array_equal(a, greedy_plan(pool, 6, "d", SIGMA, mount="eye_to_hand"))
 
 
 def test_non_rigid_candidates_are_rejected(rng):
