@@ -15,7 +15,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCRIPTS = ("degeneracy", "conditioning", "covariance", "holdout")
+SCRIPTS = ("degeneracy", "conditioning", "covariance", "holdout", "outliers")
 
 
 def main() -> int:

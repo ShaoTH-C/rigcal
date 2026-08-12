@@ -183,6 +183,44 @@ def _fit(poses):
     return mle.refine(poses, X, Z, sigma=SENSOR)
 
 
+def test_a_planar_flip_moves_the_rotation_and_not_the_translation():
+    rng = np.random.default_rng(7)
+    s = sim.session(
+        rng, n=24, noise=sim.NoiseModel(0.0, 0.0, outlier_rate=0.15, outlier_kind="flip")
+    )
+    assert s.n_outliers > 0
+    rot, trans = se3.pose_error(
+        s.poses.cam_T_target[s.outliers], s.clean.cam_T_target[s.outliers]
+    )
+    assert np.degrees(rot).min() > 10.0
+    assert np.max(trans) < 1e-12
+
+
+@pytest.mark.parametrize("kind", ["gross", "flip"])
+def test_msac_survives_contamination_that_ruins_least_squares(kind):
+    from rigcal.solvers.robust import msac
+
+    ls, rob, caught = [], [], []
+    for trial in range(8):
+        rng = np.random.default_rng(90_000 + trial)
+        s = sim.session(
+            rng,
+            n=24,
+            noise=sim.NoiseModel(
+                cam_rot_deg=0.05, cam_trans_mm=0.5, outlier_rate=0.3, outlier_kind=kind
+            ),
+        )
+        X, Z = shah(s.poses)
+        ls.append(se3.pose_error(mle.refine(s.poses, X, Z, sigma=SENSOR).X, s.rig.X)[1] * 1e3)
+        out = msac(s.poses, sigma=SENSOR, seed=trial)
+        rob.append(se3.pose_error(out.calibration.X, s.rig.X)[1] * 1e3)
+        caught.append(np.mean(~out.inliers[s.outliers]))
+
+    assert np.median(ls) > 5.0, "least squares should be visibly broken at 30% contamination"
+    assert np.median(rob) < 1.0, f"msac median error {np.median(rob):.3f} mm"
+    assert np.mean(caught) > 0.9, f"only caught {np.mean(caught):.0%} of the outliers"
+
+
 def test_held_out_error_exceeds_in_sample_and_shrinks_with_shots():
     gaps = {}
     for n_shots in (10, 40):
