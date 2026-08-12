@@ -24,6 +24,8 @@ PRIOR = 1e-9
 # a lost direction comes out at +-1e-15 instead of 0
 _RANK_TOL = 1e-12
 
+_EIG_NOISE = 64.0 * np.finfo(float).eps
+
 DEG = np.pi / 180.0
 _EYE6 = np.eye(6)
 
@@ -90,6 +92,7 @@ def _pair_update(before: np.ndarray, after: np.ndarray, L: np.ndarray) -> np.nda
 
 
 def information(motions, sigma=None, *, whiten: bool = True) -> np.ndarray:
+    """For ranking designs. As a covariance the inverse is 3 to 4 times too tight"""
     B = _motion_B(motions)
     L = _whitener(sigma)
     if whiten:
@@ -136,13 +139,23 @@ def _inverse_pd(M: np.ndarray) -> np.ndarray | None:
     return None if _spectrum(M)[1] else np.linalg.inv(M)
 
 
+def _prior_matrix(prior: float, design: np.ndarray) -> np.ndarray:
+    return (prior * max(1.0, float(np.trace(design)) / 6.0)) * _EYE6
+
+
 def _gains(info: np.ndarray, U: np.ndarray, criterion: str) -> np.ndarray:
+    # closed form, subtracting two log dets loses small gains. With "e" every candidate ties while
+    # lambda_min is still the prior, log det decides those rounds
     M = 0.5 * (np.asarray(info, dtype=float) + np.asarray(info, dtype=float).T)
     if M.shape != (6, 6):
         raise ValueError(f"expected a (6, 6) information matrix, got {M.shape}")
 
     if criterion == "e":
-        return np.min(np.linalg.eigvalsh(M + U), axis=-1) - float(np.min(np.linalg.eigvalsh(M)))
+        w = np.linalg.eigvalsh(M + U)
+        gain = w[..., 0] - float(np.min(np.linalg.eigvalsh(M)))
+        if gain.size > 1 and np.ptp(gain) <= _EIG_NOISE * float(np.max(np.abs(w))):
+            return _gains(M, U, "d")
+        return gain
 
     Minv = _inverse_pd(M)
     if Minv is None:
@@ -174,9 +187,9 @@ def next_best_motion(poses, candidates, criterion: str = "d", sigma=None) -> int
         raise TypeError(f"next_best_motion() takes a PoseSet, got {type(poses).__name__}")
     _check_criterion(criterion)
     L = _whitener(sigma)
-    info = information(poses.motions("all"), sigma) + PRIOR * _EYE6
+    design = information(poses.motions("all"), sigma)
     U = _pair_update(poses.B, _mount_to_B(candidates, poses.mount), L)
-    return int(np.argmax(_gains(info, U, criterion)))
+    return int(np.argmax(_gains(design + _prior_matrix(PRIOR, design), U, criterion)))
 
 
 def greedy_plan(
@@ -200,17 +213,18 @@ def greedy_plan(
         raise ValueError(f"k must be between 1 and the pool size {n}, got {k}")
 
     L = _whitener(sigma)
-    info = prior * _EYE6
+    design = np.zeros((6, 6))
     pending = np.zeros((n, 6, 6))
     alive = np.ones(n, dtype=bool)
     chosen = np.empty(k, dtype=int)
 
     for step in range(k):
         idx = np.flatnonzero(alive)
+        info = design + _prior_matrix(prior, design)
         pick = int(idx[np.argmax(_gains(info, pending[idx], criterion))])
         chosen[step] = pick
         alive[pick] = False
-        info = info + pending[pick]
+        design = design + pending[pick]
         pending += _pair_update(B[pick][None], B, L)
     return chosen
 
@@ -238,6 +252,7 @@ def suggest_views(
     tilt_deg: float = 40.0,
     roll_deg: float = 180.0,
 ) -> np.ndarray:
+    """cam_T_target candidates. Nothing here knows what your robot can reach"""
     if n < 1:
         raise ValueError(f"n must be at least 1, got {n}")
     lo, hi = float(distance_m[0]), float(distance_m[1])

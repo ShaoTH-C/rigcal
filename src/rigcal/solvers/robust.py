@@ -294,6 +294,10 @@ def _score(poses: PoseSet, X: np.ndarray, Z: np.ndarray, information: np.ndarray
     return np.einsum("ni,nij,nj->n", r, information, r)
 
 
+def _degeneracy_notes(caught) -> list[str]:
+    return [str(w.message) for w in caught if issubclass(w.category, DegenerateMotionWarning)]
+
+
 def _fit(poses: PoseSet, sigma, refine_result: bool) -> tuple[Calibration, list[str]]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", DegenerateMotionWarning)
@@ -334,15 +338,14 @@ def _audit(poses: PoseSet, inliers: np.ndarray) -> list[str]:
             "fit the larger of two inconsistent blocks and call the rest outliers, so check "
             "that the mount was not bumped mid-session before believing this."
         )
-    if k >= MIN_SAMPLE:
-        spread = axis_spread(poses.subset(inliers).motions("all"))
-        if spread < MIN_AXIS_SPREAD:
-            out.append(
-                f"the surviving shots have an axis spread of {spread:.3f}, below "
-                f"{MIN_AXIS_SPREAD:.2f}: rejection left a set whose rotation axes are near "
-                "parallel, which leaves part of X unobservable. Run "
-                "rigcal.diagnostics.observability() on the inliers."
-            )
+    spread = axis_spread(poses.subset(inliers).motions("all"))
+    if spread < MIN_AXIS_SPREAD:
+        out.append(
+            f"the surviving shots have an axis spread of {spread:.3f}, below "
+            f"{MIN_AXIS_SPREAD:.2f}: rejection left a set whose rotation axes are near "
+            "parallel, which leaves part of X unobservable. Run "
+            "rigcal.diagnostics.observability() on the inliers."
+        )
     rejected = np.flatnonzero(~inliers)
     if len(rejected) >= 3 and rejected[-1] - rejected[0] + 1 == len(rejected):
         out.append(
@@ -423,7 +426,7 @@ def _closed_form(poses: PoseSet) -> tuple[np.ndarray, np.ndarray, list[str]]:
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always", DegenerateMotionWarning)
         X = park(poses.motions("all"))
-    return X, recover_Z(poses, X), [str(w.message) for w in caught]
+    return X, recover_Z(poses, X), _degeneracy_notes(caught)
 
 
 def _floor(sigma) -> tuple[float, float]:

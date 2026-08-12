@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import warnings
 
 import numpy as np
 import pytest
@@ -44,6 +45,32 @@ def _doc(tmp_path, poses: PoseSet):
     path = tmp_path / "poses.json"
     io.save_poses(poses, path)
     return json.loads(path.read_text(encoding="utf-8")), path
+
+
+def _strict_json(text: str):
+    def refuse(token: str):
+        raise AssertionError(f"bare {token} in the file: not valid JSON per RFC 8259")
+
+    return json.loads(text, parse_constant=refuse)
+
+
+def _relabel(poses: PoseSet, labels) -> PoseSet:
+    return PoseSet(poses.base_T_gripper, poses.cam_T_target, mount=poses.mount, labels=labels)
+
+
+def _duplicated(poses: PoseSet, delta: float) -> PoseSet:
+    A = poses.base_T_gripper.copy()
+    B = poses.cam_T_target.copy()
+    A[4], B[4] = A[1].copy(), B[1].copy()
+    A[4, 0, 3] += delta
+    return PoseSet(A, B, mount=poses.mount)
+
+
+def _duplicate_warnings(path) -> list:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        io.load_poses(path)
+    return [w for w in caught if issubclass(w.category, io.DuplicatePoseWarning)]
 
 
 def _quaternion_doc(poses: PoseSet, order: str) -> dict:
@@ -116,6 +143,50 @@ def test_labels_with_commas_and_quotes_survive_csv(tmp_path):
     path = tmp_path / "poses.csv"
     io.save_poses(poses, path)
     assert io.load_poses(path).labels == poses.labels
+
+
+@pytest.mark.parametrize("ext", EXTENSIONS)
+def test_labels_that_look_like_file_syntax_survive(tmp_path, ext):
+    labels = ("#0", "#retake.png", "  #indented.png", "crop[ 10, 20 ]", "roi[ -3 4 ]", "plain")
+    poses = _relabel(_poses(n=6, metadata=False), labels)
+    path = tmp_path / f"poses{ext}"
+    io.save_poses(poses, path)
+    back = io.load_poses(path)
+
+    assert len(back) == len(poses)
+    assert back.labels == labels
+
+
+def test_a_label_containing_a_newline_survives_csv(tmp_path):
+    poses = _relabel(_poses(n=3, metadata=False), ("a", "line1\n#line2", "c"))
+    path = tmp_path / "poses.csv"
+    io.save_poses(poses, path)
+    assert io.load_poses(path).labels == poses.labels
+
+
+@pytest.mark.parametrize("ext", EXTENSIONS)
+def test_an_empty_label_is_a_label(tmp_path, ext):
+    poses = _relabel(_poses(n=3, metadata=False), ("", "", ""))
+    path = tmp_path / f"poses{ext}"
+    io.save_poses(poses, path)
+    assert io.load_poses(path).labels == ("", "", "")
+
+
+def test_number_lists_stay_on_one_line(tmp_path):
+    path = tmp_path / "poses.json"
+    io.save_poses(_poses(n=2, metadata=False), path)
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines()]
+    rows = [ln for ln in lines if ln.startswith("[") and ln.rstrip(",").endswith("]")]
+
+    assert len(rows) == 2 * 2 * 4
+    assert all(row.rstrip(",").count(",") == 3 for row in rows)
+
+
+def test_a_csv_comment_banner_above_the_header_is_skipped(tmp_path):
+    path = tmp_path / "poses.csv"
+    io.save_poses(_poses(n=3, metadata=False), path)
+    path.write_text("# written by hand\n#\n" + path.read_text("utf-8"), encoding="utf-8")
+    assert len(io.load_poses(path)) == 3
 
 
 @pytest.mark.parametrize("ext", EXTENSIONS)
@@ -337,6 +408,32 @@ def test_partly_labelled_file_is_rejected(tmp_path):
         io.load_poses(path)
 
 
+def test_partly_timestamped_file_is_rejected(tmp_path):
+    doc, path = _doc(tmp_path, _poses())
+    del doc["poses"][2]["timestamp"]
+    _write(path, doc)
+    with pytest.raises(ValueError, match="5 of 6 shots have a timestamp"):
+        io.load_poses(path)
+
+
+@pytest.mark.parametrize("ext", EXTENSIONS)
+def test_a_non_finite_timestamp_is_refused_on_the_way_out(tmp_path, ext):
+    poses = _poses()
+    stamps = poses.timestamps.copy()
+    stamps[2] = np.nan
+    bad = PoseSet(poses.base_T_gripper, poses.cam_T_target, timestamps=stamps, labels=poses.labels)
+    with pytest.raises(ValueError, match=r"timestamp is not finite .* row 2 \(img_002\.png\)"):
+        io.save_poses(bad, tmp_path / f"poses{ext}")
+
+
+def test_a_non_finite_timestamp_in_a_file_is_rejected(tmp_path):
+    doc, path = _doc(tmp_path, _poses())
+    doc["poses"][3]["timestamp"] = float("inf")
+    _write(path, doc)
+    with pytest.raises(ValueError, match=r"timestamp is not finite .* row 3 \(img_003\.png\)"):
+        io.load_poses(path)
+
+
 def test_json_timestamp_must_be_a_number(tmp_path):
     doc, path = _doc(tmp_path, _poses())
     doc["poses"][1]["timestamp"] = "2026-08-12T10:00:00"
@@ -385,11 +482,59 @@ def test_csv_non_numeric_cell_is_rejected(tmp_path):
         io.load_poses(path)
 
 
+def test_csv_row_truncated_in_the_label_column_is_rejected(tmp_path):
+    path = tmp_path / "poses.csv"
+    io.save_poses(_poses(n=3, metadata=False), path)
+    rows = [line.split(",") for line in path.read_text(encoding="utf-8").splitlines()]
+    rows[0].append("label")
+    for i, row in enumerate(rows[1:]):
+        row.append(f"img{i}.png")
+    rows[2].pop()
+    path.write_text("\n".join(",".join(r) for r in rows) + "\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"row 1 has no value in column 'label'"):
+        io.load_poses(path)
+
+
 def test_empty_csv_is_rejected(tmp_path):
     path = tmp_path / "poses.csv"
-    path.write_text("# nothing here\n", encoding="utf-8")
+    path.write_text("", encoding="utf-8")
     with pytest.raises(ValueError, match="no data rows"):
         io.load_poses(path)
+
+
+def test_a_csv_of_nothing_but_comments_says_so(tmp_path):
+    path = tmp_path / "poses.csv"
+    path.write_text("# nothing here\n# really\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="Every line in it is a '#' comment"):
+        io.load_poses(path)
+
+
+def test_a_pose_file_from_another_tool_is_refused(tmp_path):
+    doc, path = _doc(tmp_path, _poses())
+    doc["format"] = "somebody/else"
+    _write(path, doc)
+    with pytest.raises(ValueError, match="format='somebody/else'"):
+        io.load_poses(path)
+
+
+def test_a_newer_format_version_is_refused(tmp_path):
+    doc, path = _doc(tmp_path, _poses())
+    doc["version"] = io.FORMAT_VERSION + 1
+    _write(path, doc)
+    with pytest.raises(ValueError, match=f"format version {io.FORMAT_VERSION + 1}"):
+        io.load_poses(path)
+
+    doc["version"] = "one"
+    _write(path, doc)
+    with pytest.raises(ValueError, match="expected an integer format version"):
+        io.load_poses(path)
+
+
+def test_a_file_with_no_header_is_still_read(tmp_path):
+    doc, path = _doc(tmp_path, _poses())
+    del doc["format"], doc["version"]
+    _write(path, doc)
+    assert len(io.load_poses(path)) == 6
 
 
 def test_duplicate_shots_warn_and_name_the_rows(tmp_path):
@@ -409,6 +554,14 @@ def test_distinct_shots_do_not_warn(tmp_path, recwarn):
     io.save_poses(_poses(n=8), path)
     io.load_poses(path)
     assert [w for w in recwarn if issubclass(w.category, io.DuplicatePoseWarning)] == []
+
+
+@pytest.mark.parametrize(("delta", "expected"), ((1e-11, 1), (1e-7, 0)))
+def test_the_duplicate_tolerance_is_pinned_from_both_sides(tmp_path, delta, expected):
+    # in between, around 4e-10, it depends on the rounding bucket
+    path = tmp_path / "poses.json"
+    io.save_poses(_duplicated(_poses(n=6, metadata=False), delta), path)
+    assert len(_duplicate_warnings(path)) == expected
 
 
 def _calibration(mount: str = "eye_in_hand") -> Calibration:
@@ -483,6 +636,56 @@ def test_calibration_info_arrays_come_back_as_lists(tmp_path):
     io.save_calibration(cal, path)
     info = io.load_calibration(path).info
     assert info == {"robust_weights": [1.0, 1.0, 1.0], "iterations_used": 4}
+
+
+def test_calibration_strings_are_not_reformatted(tmp_path):
+    cal = Calibration(
+        X=se3.identity(),
+        mount="eye_in_hand",
+        method="park[ 1994 ]",
+        info={"note": "board [ 9 x 6 ]", "cost": 1.5e-9},
+    )
+    path = tmp_path / "rig.json"
+    io.save_calibration(cal, path)
+    back = io.load_calibration(path)
+
+    assert back.method == "park[ 1994 ]"
+    assert back.info == {"note": "board [ 9 x 6 ]", "cost": 1.5e-9}
+
+
+def test_a_non_finite_covariance_is_refused_rather_than_written_bare(tmp_path):
+    cov = np.eye(6)
+    cov[2, 2] = np.nan
+    cal = Calibration(X=se3.identity(), mount="eye_in_hand", method="mle", cov=cov)
+    with pytest.raises(ValueError, match="JSON has no NaN or Infinity"):
+        io.save_calibration(cal, tmp_path / "rig.json")
+
+
+def test_calibration_files_parse_under_a_strict_json_reader(tmp_path):
+    path = tmp_path / "rig.json"
+    io.save_calibration(_calibration(), path)
+    poses_path = tmp_path / "poses.json"
+    io.save_poses(_poses(), poses_path)
+
+    assert _strict_json(path.read_text(encoding="utf-8"))["method"] == "park+mle"
+    assert len(_strict_json(poses_path.read_text(encoding="utf-8"))["poses"]) == 6
+
+
+def test_a_calibration_is_not_a_pose_set(tmp_path):
+    path = tmp_path / "rig.json"
+    io.save_calibration(_calibration(), path)
+    with pytest.raises(ValueError, match="format='rigcal/calibration'"):
+        io.load_poses(path)
+
+
+def test_a_newer_calibration_version_is_refused(tmp_path):
+    path = tmp_path / "rig.json"
+    io.save_calibration(_calibration(), path)
+    doc = json.loads(path.read_text(encoding="utf-8"))
+    doc["version"] = io.FORMAT_VERSION + 1
+    _write(path, doc)
+    with pytest.raises(ValueError, match=f"format version {io.FORMAT_VERSION + 1}"):
+        io.load_calibration(path)
 
 
 def test_calibration_needs_a_json_name(tmp_path):

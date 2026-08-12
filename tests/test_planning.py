@@ -51,6 +51,15 @@ def _angle_to(axes, ref):
     return np.degrees(np.arccos(np.clip(np.abs(axes @ ref), 0.0, 1.0)))
 
 
+def _all_pairs(B):
+    i, j = np.triu_indices(len(B), k=1)
+    return se3.inverse(B[j]) @ B[i]
+
+
+def _regularised(info):
+    return info + planning._prior_matrix(planning.PRIOR, info)
+
+
 @pytest.mark.parametrize("sigma", [None, SIGMA, (2e-3, 0.2 * DEG)])
 def test_information_matches_the_mle_jacobian(rng, sigma):
     rig, poses = _orbit(rng)
@@ -87,10 +96,35 @@ def test_information_is_symmetric_and_positive_semidefinite(rng):
     assert np.min(np.linalg.eigvalsh(info)) > 0.0
 
 
-def test_a_single_motion_has_rank_four(rng):
+def test_information_accepts_a_full_covariance(rng):
     _, poses = _orbit(rng)
-    one = poses.motions("consecutive").subset([0])
-    assert np.linalg.matrix_rank(information(one, SIGMA), tol=1e-9) == 4
+    motions = poses.motions("all")
+    scale = np.concatenate([np.full(3, SIGMA[0]), np.full(3, SIGMA[1])])
+    A = rng.normal(size=(6, 6))
+    Sigma = scale[:, None] * (A @ A.T + 6.0 * np.eye(6)) * scale[None, :]
+    L = np.linalg.cholesky(Sigma)
+    N = se3.adjoint(se3.inverse(motions.B)) - np.eye(6)
+
+    raw = information(motions, Sigma, whiten=False)
+    assert np.allclose(raw, np.einsum("nki,kl,nlj->ij", N, np.linalg.inv(Sigma), N), rtol=1e-9)
+
+    whitened = information(motions, Sigma)
+    assert np.allclose(whitened, L.T @ raw @ L, rtol=1e-9, atol=1e-12)
+    assert not np.allclose(whitened, L @ raw @ L.T, rtol=1e-2)
+
+
+@pytest.mark.parametrize(
+    ("kind", "rank"), [("orbit", 4), ("translation_only", 2), ("identity", 0)]
+)
+def test_a_single_motion_has_the_rank_its_screw_allows(rng, kind, rank):
+    if kind == "identity":
+        one = np.eye(4)[None]
+    else:
+        rig = sim.make_rig(rng)
+        views = getattr(sim, f"{kind}_views")(rng, 4)
+        one = sim.poses_from_views(rig, views).motions("consecutive").subset([0])
+    assert np.linalg.matrix_rank(information(one, SIGMA), tol=1e-9) == rank
+    assert (d_optimality(information(one, SIGMA)) == -np.inf) == (rank < 6)
 
 
 def test_a_degenerate_design_is_reported_as_degenerate(rng):
@@ -104,17 +138,26 @@ def test_a_degenerate_design_is_reported_as_degenerate(rng):
     assert np.linalg.matrix_rank(info, tol=1e-9) == 5
 
 
-def test_adding_a_motion_never_decreases_logdet(rng):
-    _, poses = _orbit(rng)
-    info = information(poses.motions("all"), SIGMA)
-    base = d_optimality(info)
-    L = _whitener(SIGMA)
+def test_the_gain_separates_a_redundant_candidate_from_a_complementary_one(rng):
+    rig = sim.make_rig(rng)
+    views = sim.turntable_views(rng, 28, axis=(0.0, 0.0, 1.0))
+    poses = sim.poses_from_views(rig, views[:8])
+    info = _regularised(information(poses.motions("all"), SIGMA))
 
-    pool = se3.inverse(suggest_views(rng, 200))
-    for B in pool:
-        N = se3.adjoint(se3.inverse(B)) - np.eye(6)
-        G = np.linalg.solve(L, N) @ L
-        assert d_optimality(info + G.T @ G) >= base - 1e-12
+    def gain(view):
+        return score_candidate(info, view @ poses.B, "d", sigma=SIGMA)
+
+    same_axis = [gain(v) for v in views[8:]]
+    off_axis = [gain(v) for v in suggest_views(rng, 20)]
+    print(
+        f"\nlog-det gain against a rank-5 turntable: another turntable view "
+        f"{min(same_axis):.2f}-{max(same_axis):.2f} nats, a pool view "
+        f"{min(off_axis):.2f}-{max(off_axis):.2f}"
+    )
+
+    assert max(same_axis) < 5.0
+    assert min(off_axis) > 3.0 * max(same_axis)
+    assert min(same_axis) >= 0.0
 
 
 @pytest.mark.parametrize("criterion", ["d", "a", "e"])
@@ -212,8 +255,42 @@ def test_greedy_plan_beats_random_subsets_on_its_own_criterion(rng):
         return d_optimality(information(poses.motions("all"), SIGMA))
 
     planned = logdet(plan)
-    draws = [logdet(rng.choice(len(pool), size=8, replace=False)) for _ in range(50)]
+    draws = [logdet(rng.choice(len(pool), size=8, replace=False)) for _ in range(200)]
+    print(f"\ngreedy-8 {planned:.3f} nats vs best of 200 random 8-subsets {max(draws):.3f}")
     assert planned > max(draws)
+
+
+def test_greedy_plan_scores_candidates_against_every_shot_already_chosen(rng):
+    pool = suggest_views(rng, 12)
+    B = se3.inverse(pool)
+    k = 4
+    plan = greedy_plan(pool, k, "d", SIGMA)
+
+    for s in range(1, k):
+        chosen = list(plan[:s])
+        design = information(_all_pairs(B[chosen]), SIGMA)
+        base = _regularised(design)
+        rest = [c for c in range(len(pool)) if c not in chosen]
+        score = {
+            c: d_optimality(base + information(_all_pairs(B[[*chosen, c]]), SIGMA) - design)
+            for c in rest
+        }
+        ranked = sorted(rest, key=score.__getitem__, reverse=True)
+        assert plan[s] == ranked[0], f"round {s + 1}: greedy took {plan[s]}, best is {ranked[0]}"
+        assert score[ranked[0]] - score[ranked[1]] > 1e-6, "round decided inside float noise"
+
+
+def test_pair_update_pairs_a_new_shot_the_way_poseset_does(rng):
+    _, poses = _orbit(rng, n=9)
+    motions = poses.motions("all")
+    against_new = motions.subset(motions.pairs[:, 1] == 8)
+    assert np.array_equal(np.sort(against_new.pairs[:, 0]), np.arange(8))
+
+    got = planning._pair_update(poses.B[:8], poses.B[8:], _whitener(SIGMA))[0]
+    assert np.allclose(got, information(against_new, SIGMA), rtol=1e-10, atol=1e-12)
+
+    reversed_direction = se3.inverse(poses.B[:8]) @ poses.B[8:]
+    assert not np.allclose(got, information(reversed_direction, SIGMA), rtol=1e-3)
 
 
 def test_motion_selection_is_submodular_but_shot_selection_is_not(rng):
@@ -229,17 +306,20 @@ def test_motion_selection_is_submodular_but_shot_selection_is_not(rng):
     ]
     assert np.all(np.diff(gains) < 0.0), f"marginal gains did not diminish: {gains}"
 
-    def value(idx):
-        if len(idx) < 2:
-            return d_optimality(prior)
-        poses = sim.poses_from_views(rig, pool[idx])
-        return d_optimality(prior + information(poses.motions("all"), SIGMA))
+    B = se3.inverse(pool)
+
+    def value(idx, p=planning.PRIOR):
+        return d_optimality(p * np.eye(6) + information(_all_pairs(B[list(idx)]), SIGMA))
 
     alone = value([1]) - value([])
     with_one = value([0, 1]) - value([0])
+    thinner = value([0, 1], 1e-12) - value([0], 1e-12)
+    print(f"\nshot 1 alone {alone} nats, shot 1 given shot 0 {with_one:.3f} nats")
+
     assert alone == 0.0
-    assert with_one > 50.0
+    assert with_one > 0.0
     assert not alone >= with_one
+    assert thinner - with_one == pytest.approx(4.0 * np.log(1e3), rel=1e-5)
 
 
 def test_greedy_plan_grows_monotonically(rng):

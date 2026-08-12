@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import csv
 import json
-import re
+import math
 import warnings
 from pathlib import Path
 from typing import Any
@@ -45,8 +45,6 @@ _BY_SUFFIX = {".json": "json", ".csv": "csv", ".npz": "npz"}
 _TOL = 1e-6
 
 _DUPLICATE_TOL = 1e-9
-
-_INNER_LIST = re.compile(r'\[\s+([-\d][^\[\]"]*?)\s+\]', re.DOTALL)
 
 
 class DuplicatePoseWarning(UserWarning):
@@ -96,6 +94,7 @@ def _load_json_poses(path: Path, mount: Mount | None) -> PoseSet:
         records = doc
     elif isinstance(doc, dict):
         meta = doc
+        _check_header(path, meta, POSE_FORMAT)
         records = meta.get("poses")
         if not isinstance(records, list):
             raise ValueError(
@@ -136,6 +135,31 @@ def _load_json_poses(path: Path, mount: Mount | None) -> PoseSet:
         _optional_column(path, stamps, n, "timestamp"),
         _optional_labels(path, labels, n),
     )
+
+
+def _check_header(path: Path, doc: dict, expected: str) -> None:
+    kind = doc.get("format")
+    if kind is not None and kind != expected:
+        raise ValueError(
+            f"{path.name}: this file says format={kind!r}, but {expected!r} was expected. "
+            "Point the loader at the right file - load_poses reads pose sets and "
+            "load_calibration reads solved rigs, and they are not the same document."
+        )
+    version = doc.get("version")
+    if version is None:
+        return
+    try:
+        version = int(version)
+    except (TypeError, ValueError):
+        raise ValueError(
+            f"{path.name}: version is {version!r}, expected an integer format version"
+        ) from None
+    if version > FORMAT_VERSION:
+        raise ValueError(
+            f"{path.name}: this file is format version {version} and this rigcal reads up to "
+            f"{FORMAT_VERSION}. Upgrade rigcal, or re-export the file from the version that "
+            "wrote it."
+        )
 
 
 def _read_json(path: Path) -> Any:
@@ -209,10 +233,16 @@ def _json_quaternion_transform(
 
 def _load_csv_poses(path: Path, mount: Mount | None) -> PoseSet:
     with path.open(encoding="utf-8", newline="") as f:
-        rows = list(csv.DictReader(line for line in f if not line.lstrip().startswith("#")))
+        lines = f.readlines()
+    # only above the header, a label may start with # too
+    banner = 0
+    while banner < len(lines) and lines[banner].lstrip().startswith("#"):
+        banner += 1
+    rows = list(csv.DictReader(lines[banner:]))
     if not rows:
+        nothing_else = " Every line in it is a '#' comment." if banner else ""
         raise ValueError(
-            f"{path.name}: no data rows. Expected a header naming every column "
+            f"{path.name}: no data rows.{nothing_else} Expected a header naming every column "
             f"({_FIELDS[0]}_r00 .. {_FIELDS[0]}_r22, {_FIELDS[0]}_tx .. and the same for "
             f"{_FIELDS[1]}) and one row per shot."
         )
@@ -228,7 +258,11 @@ def _load_csv_poses(path: Path, mount: Mount | None) -> PoseSet:
     n = len(rows)
     A = np.stack([_csv_transform(path, rows[i], _FIELDS[0], i) for i in range(n)])
     B = np.stack([_csv_transform(path, rows[i], _FIELDS[1], i) for i in range(n)])
-    labels = [str(row["label"]) for row in rows] if "label" in rows[0] else []
+    labels = (
+        [_text(path, rows[i].get("label"), "label", i) for i in range(n)]
+        if "label" in rows[0]
+        else []
+    )
     stamps = (
         [_number(path, rows[i].get("timestamp"), "timestamp", i) for i in range(n)]
         if "timestamp" in rows[0]
@@ -261,6 +295,15 @@ def _csv_transform(path: Path, row: dict, field: str, i: int) -> np.ndarray:
         )
     t = np.asarray([_number(path, row.get(f"{field}_{k}"), f"{field}_{k}", i) for k in _TRANS_KEYS])
     return se3.from_Rt(R, t)
+
+
+def _text(path: Path, value: Any, column: str, i: int) -> str:
+    if value is None:
+        raise ValueError(
+            f"{path.name}: row {i} has no value in column {column!r}. Short rows are usually a "
+            "file that was truncated while it was being written."
+        )
+    return str(value)
 
 
 def _number(path: Path, value: Any, column: str, i: int) -> float:
@@ -362,6 +405,7 @@ def _finalize(
         )
     _check_stack(path, A, _FIELDS[0], labels)
     _check_stack(path, B, _FIELDS[1], labels)
+    _check_timestamps(path, timestamps, labels)
     poses = PoseSet(A, B, mount=mount, timestamps=timestamps, labels=labels)
     _warn_on_duplicates(path, poses)
     return poses
@@ -403,6 +447,23 @@ def _check_stack(
     )
 
 
+def _check_timestamps(
+    path: Path, timestamps: np.ndarray | None, labels: tuple[str, ...] | None
+) -> None:
+    if timestamps is None:
+        return
+    finite = np.isfinite(np.asarray(timestamps, dtype=float))
+    if np.all(finite):
+        return
+    rows = np.flatnonzero(~finite)
+    i = int(rows[0])
+    raise ValueError(
+        f"{path.name}: timestamp is not finite in {len(rows)} shot(s), first at row {i} "
+        f"({_label(labels, i)}). That is a capture loop that wrote out a frame it never got a "
+        "clock reading for; drop those shots, or carry no timestamps at all."
+    )
+
+
 def _warn_on_duplicates(path: Path, poses: PoseSet) -> None:
     flat = np.concatenate(
         [poses.base_T_gripper.reshape(len(poses), 16), poses.cam_T_target.reshape(len(poses), 16)],
@@ -434,7 +495,9 @@ def save_poses(poses: PoseSet, path: str | Path) -> None:
         raise TypeError(f"save_poses() takes a PoseSet, got {type(poses).__name__}")
     path = Path(path)
     writer = {"json": _save_json_poses, "csv": _save_csv_poses, "npz": _save_npz_poses}
-    writer[_write_format(path, "a pose set")](poses, path)
+    which = _write_format(path, "a pose set")
+    _check_timestamps(path, poses.timestamps, poses.labels)
+    writer[which](poses, path)
 
 
 def _save_json_poses(poses: PoseSet, path: Path) -> None:
@@ -461,10 +524,44 @@ def _save_json_poses(poses: PoseSet, path: Path) -> None:
 
 
 def _write_json(path: Path, doc: dict[str, Any]) -> None:
-    text = _INNER_LIST.sub(
-        lambda m: "[" + " ".join(m.group(1).split()) + "]", json.dumps(doc, indent=2)
-    )
-    path.write_text(text + "\n", encoding="utf-8", newline="\n")
+    path.write_text(_render_json(doc, "", path.name) + "\n", encoding="utf-8", newline="\n")
+
+
+def _render_json(value: Any, pad: str, where: str) -> str:
+    # json.dumps(indent=2), but a list of numbers stays on one line
+    if isinstance(value, dict):
+        if not value:
+            return "{}"
+        inner = pad + "  "
+        body = ",\n".join(
+            f"{inner}{json.dumps(str(k))}: {_render_json(v, inner, f'{where}.{k}')}"
+            for k, v in value.items()
+        )
+        return "{\n" + body + "\n" + pad + "}"
+    if isinstance(value, list):
+        if not value:
+            return "[]"
+        if all(type(v) in (int, float) for v in value):
+            one_line = (_render_number(v, f"{where}[{i}]") for i, v in enumerate(value))
+            return "[" + ", ".join(one_line) + "]"
+        inner = pad + "  "
+        body = ",\n".join(
+            f"{inner}{_render_json(v, inner, f'{where}[{i}]')}" for i, v in enumerate(value)
+        )
+        return "[\n" + body + "\n" + pad + "]"
+    if isinstance(value, float):
+        return _render_number(value, where)
+    return json.dumps(value)
+
+
+def _render_number(value: float, where: str) -> str:
+    if isinstance(value, float) and not math.isfinite(value):
+        raise ValueError(
+            f"{where} is {value}. JSON has no NaN or Infinity: writing one bare produces a file "
+            "that only Python reads back, and every other language's parser rejects the whole "
+            "document. Drop the shot that produced it rather than serialising it."
+        )
+    return json.dumps(value)
 
 
 def _save_csv_poses(poses: PoseSet, path: Path) -> None:
@@ -550,6 +647,7 @@ def load_calibration(path: str | Path) -> Calibration:
     doc = _read_json(path)
     if not isinstance(doc, dict):
         raise ValueError(f"{path.name}: expected a JSON object, got {type(doc).__name__}")
+    _check_header(path, doc, CALIBRATION_FORMAT)
     for key in ("X", "mount", "method"):
         if key not in doc:
             raise ValueError(

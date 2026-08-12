@@ -123,6 +123,12 @@ def angle_to_frobenius(theta: np.ndarray | float) -> np.ndarray:
 
 def frobenius_to_angle(f: np.ndarray | float) -> np.ndarray:
     f = np.asarray(f, dtype=float)
+    if not np.all(np.isfinite(f)):
+        raise ValueError(
+            f"Frobenius distance must be finite, got {np.count_nonzero(~np.isfinite(f))} of "
+            f"{f.size} non-finite. A NaN here usually means the rotations it came from were "
+            "not orthonormal; check them with se3.assert_se3() before taking the norm."
+        )
     if np.any(f < -1e-9) or np.any(f > FROBENIUS_MAX + 1e-9):
         raise ValueError(
             f"Frobenius distance must lie in [0, {FROBENIUS_MAX}] (two rotations can be no "
@@ -293,6 +299,13 @@ def holdout(
             raise ValueError(
                 "fit_fn returned a calibration without Z, so it cannot predict. Use a "
                 "robot-world method, or attach rigcal.solvers.recover_Z(poses, X) inside fit_fn."
+            )
+        if cal.mount != poses.mount:
+            raise ValueError(
+                f"fit_fn returned a calibration for mount {cal.mount!r} but the poses are "
+                f"{poses.mount!r}. predict() means a different chain in the two layouts, so "
+                "scoring it would produce a confident wrong number. Return the mount of the "
+                "pose set fit_fn was handed."
             )
         te = _prediction_error(cal, poses.base_T_gripper[test], poses.cam_T_target[test])
         tr = _prediction_error(cal, poses.base_T_gripper[train], poses.cam_T_target[train])

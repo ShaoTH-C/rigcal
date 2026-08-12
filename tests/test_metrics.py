@@ -3,7 +3,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from rigcal import metrics, se3, sim
+from rigcal import metrics, se3, sim, solvers
 from rigcal.data import PoseSet
 from rigcal.result import Calibration
 from rigcal.solvers.mle import refine
@@ -43,6 +43,10 @@ def _fitter(rig: sim.Rig):
         )
 
     return fit
+
+
+def _closed_form_fitter(poses: PoseSet) -> Calibration:
+    return solvers.solve(poses, "mle", sigma=SIGMA, auto_weight=False)
 
 
 def _scale_length(T: np.ndarray, s: float) -> np.ndarray:
@@ -127,6 +131,14 @@ def test_frobenius_to_angle_rejects_impossible_distances():
     assert metrics.frobenius_to_angle(metrics.FROBENIUS_MAX + 1e-12) == pytest.approx(np.pi)
 
 
+def test_frobenius_to_angle_rejects_a_non_finite_input():
+    for bad in (np.array([1.0, np.nan]), np.array([np.nan, np.nan]), np.inf, -np.inf):
+        with pytest.raises(ValueError, match="must be finite"):
+            metrics.frobenius_to_angle(bad)
+    good = np.array([0.0, 1.0, metrics.FROBENIUS_MAX])
+    assert np.all(np.isfinite(metrics.frobenius_to_angle(good)))
+
+
 def _poses_with_rotation_residuals(rng, theta: np.ndarray) -> tuple[PoseSet, Calibration]:
     rig = sim.make_rig(rng, mount="eye_to_hand")
     clean = sim.poses_from_views(rig, sim.orbit_views(rng, len(theta)))
@@ -138,11 +150,37 @@ def _poses_with_rotation_residuals(rng, theta: np.ndarray) -> tuple[PoseSet, Cal
     return poses, _truth(rig, len(theta))
 
 
+def _poses_with_translation_residuals(rng, magnitude: np.ndarray) -> tuple[PoseSet, Calibration]:
+    rig = sim.make_rig(rng, mount="eye_to_hand")
+    clean = sim.poses_from_views(rig, sim.orbit_views(rng, len(magnitude)))
+    R, t = se3.to_Rt(clean.cam_T_target)
+    u = rng.normal(size=(len(magnitude), 3))
+    u /= np.linalg.norm(u, axis=-1, keepdims=True)
+    shifted = t + u * np.asarray(magnitude, dtype=float)[:, None]
+    poses = PoseSet(clean.base_T_gripper, se3.from_Rt(R, shifted), mount="eye_to_hand")
+    return poses, _truth(rig, len(magnitude))
+
+
 def test_residual_construction_hits_the_requested_angles(rng):
     theta = np.array([0.1, 0.4, 1.3, 2.2, 0.7, 1.9]) * DEG
     poses, cal = _poses_with_rotation_residuals(rng, theta)
     assert np.allclose(metrics.residual_angles(poses, cal), theta, atol=1e-14)
     assert metrics.et(poses, cal) < 1e-15
+
+
+def test_et_is_the_mean_of_the_norms_and_not_any_other_reduction(rng):
+    magnitude = np.concatenate([np.full(4, 0.002), np.full(4, 0.008)])
+    poses, cal = _poses_with_translation_residuals(rng, magnitude)
+
+    dt = metrics.translation_residuals(poses, cal)
+    assert np.allclose(np.linalg.norm(dt, axis=-1), magnitude, atol=1e-15)
+    assert np.max(metrics.residual_angles(poses, cal)) < 1e-15
+
+    assert metrics.et(poses, cal) == pytest.approx(0.005, rel=1e-12)
+    assert float(np.sqrt(np.mean(np.linalg.norm(dt, axis=-1) ** 2))) == pytest.approx(
+        0.0058309519, rel=1e-8
+    )
+    assert float(np.mean(np.abs(dt))) == pytest.approx(0.0024473940, rel=1e-8)
 
 
 def test_eR1_and_eR2_rank_two_residual_sets_oppositely(rng):
@@ -182,8 +220,14 @@ def test_eR1_is_the_second_moment_the_bridge_says_it_is(rng):
 
 
 def test_shah_accuracy_is_a_bounded_reparameterisation_of_eR1(rng):
-    poses, cal = _poses_with_rotation_residuals(rng, np.linspace(0.0, np.pi, 9))
+    theta = np.linspace(0.0, np.pi, 9)
+    poses, cal = _poses_with_rotation_residuals(rng, theta)
     acc = metrics.shah_accuracy(poses, cal)
+
+    assert acc.shape == (len(poses),)
+    assert np.allclose(acc, 1.0 - np.sin(0.5 * theta) ** 2, atol=1e-14)
+    assert acc[0] == pytest.approx(1.0, abs=1e-14)
+    assert acc[-1] == pytest.approx(0.0, abs=1e-14)
     assert np.all(acc >= -1e-14) and np.all(acc <= 1.0 + 1e-14)
     assert np.mean(acc) == pytest.approx(1.0 - metrics.eR1(poses, cal) / 8.0)
 
@@ -250,6 +294,15 @@ def test_strobl_cost_keeps_the_ranking_across_the_same_unit_change(rng):
     assert np.argmin(in_m) == np.argmin(in_mm) == 1
     assert metrics.rank_agreement(in_m, in_mm).tau == pytest.approx(1.0)
 
+    # 10 * (5/1)^2, and 10 * (0.3/0.1)^2 plus 26.788 from the translation
+    assert in_m == pytest.approx([250.0, 116.787655428], rel=1e-9)
+
+    coarse_turn = metrics.strobl_cost(ps_m, turn_m, 2.0 * sigma_rot, 1e-3)
+    assert in_m[1] - coarse_turn == pytest.approx(90.0 * (1.0 - 0.25), rel=1e-12)
+    assert metrics.strobl_cost(ps_m, shift_m, 2.0 * sigma_rot, 1e-3) == pytest.approx(
+        in_m[0], rel=1e-12
+    )
+
 
 def test_eC_is_the_rotation_residual_plus_the_translation_residual(rng):
     rig, poses, X_shift, _ = _two_candidates(rng)
@@ -258,6 +311,18 @@ def test_eC_is_the_rotation_residual_plus_the_translation_residual(rng):
     expect = metrics.eR1(poses, cal) + np.mean(np.sum(dt**2, axis=-1))
     assert metrics.eC(poses, cal, reduce="mean") == pytest.approx(expect, rel=1e-12)
     assert metrics.eC(poses, cal) == pytest.approx(len(poses) * expect, rel=1e-12)
+
+
+def test_translation_residual_keeps_the_direction_its_docstring_promises(rng):
+    rig, poses, X_shift, _ = _two_candidates(rng)
+    cal = Calibration(X=X_shift, Z=rig.Z, mount="eye_in_hand", method="shift")
+    expect = se3.to_Rt(poses.A)[0] @ se3.to_Rt(rig.X)[0] @ np.array([0.005, 0.0, 0.0])
+
+    dt = metrics.translation_residuals(poses, cal)
+    assert dt.shape == (len(poses), 3)
+    assert np.allclose(dt, expect, atol=1e-15)
+    assert np.all(np.sum(dt * expect, axis=-1) > 0)
+    assert metrics.et(poses, cal) == pytest.approx(0.005, rel=1e-12)
 
 
 def test_eC_rejects_an_unknown_reduction(rng):
@@ -279,12 +344,41 @@ def test_strobl_translation_residual_is_symmetrised(rng):
     assert np.all(trans <= 0.5 * lever * (0.3 * DEG) + 1e-12)
 
 
+def test_the_symmetrisation_is_only_visible_when_both_halves_of_X_are_wrong(rng):
+    rig = sim.make_rig(rng, mount="eye_in_hand")
+    poses = sim.poses_from_views(rig, sim.orbit_views(rng, 12))
+    wrong = se3.exp_se3(np.array([0.005, 0.0, 0.0, 0.0, 0.0, 0.3 * DEG]))
+    cal = Calibration(X=rig.X @ wrong, Z=rig.Z, mount="eye_in_hand", method="both wrong")
+
+    AX, ZB = poses.A @ cal.X, cal.Z @ poses.B
+    forward = np.linalg.norm(se3.to_Rt(AX)[1] - se3.to_Rt(ZB)[1], axis=-1)
+    backward = np.linalg.norm(
+        se3.to_Rt(se3.inverse(AX))[1] - se3.to_Rt(se3.inverse(ZB))[1], axis=-1
+    )
+    assert np.min(np.abs(forward - backward)) > 2e-4
+
+    rot, trans = metrics.strobl_residuals(poses, cal)
+    assert np.allclose(rot, 0.3 * DEG, atol=1e-15)
+    assert np.allclose(trans, 0.5 * (forward + backward), atol=1e-15)
+    assert np.mean(forward) * 1e3 == pytest.approx(4.999994288, rel=1e-9)
+    assert np.mean(backward) * 1e3 == pytest.approx(5.149562259, rel=1e-9)
+    assert np.mean(trans) * 1e3 == pytest.approx(5.074778274, rel=1e-9)
+
+    assert metrics.et(poses, cal) * 1e3 == pytest.approx(np.mean(forward) * 1e3, rel=1e-12)
+    assert metrics.strobl_cost(poses, cal, 0.1 * DEG, 1e-3) == pytest.approx(
+        430.157270724, rel=1e-9
+    )
+
+
 def test_cycle_error_and_et_disagree_when_the_rotation_is_wrong(rng):
     rig, poses, _, X_turn = _two_candidates(rng)
     cal = Calibration(X=X_turn, Z=rig.Z, mount="eye_in_hand", method="turn")
-    _, trans_mm = metrics.cycle_error(poses, cal)
+    rot_deg, trans_mm = metrics.cycle_error(poses, cal)
     assert metrics.et(poses, cal) * 1e3 < 1e-9
     assert np.min(trans_mm) > 0.1
+
+    assert np.allclose(rot_deg, 0.3, atol=1e-12)
+    assert np.max(rot_deg) * DEG == pytest.approx(0.005235987756, rel=1e-9)
 
     _, poses_ok, cal_ok = _clean_session(rng, n=6)
     rot_deg, trans_mm = metrics.cycle_error(poses_ok, cal_ok)
@@ -384,9 +478,22 @@ def test_holdout_rejects_a_fit_that_cannot_predict(rng):
         metrics.holdout(poses, lambda subset: subset, n_splits=4)
 
 
+def test_holdout_refuses_a_fit_that_answers_for_the_other_mount(rng):
+    rig, poses, _ = _clean_session(rng, mount="eye_in_hand", n=8)
+
+    def wrong_mount(subset: PoseSet) -> Calibration:
+        return Calibration(X=rig.X, Z=rig.Z, mount="eye_to_hand", method="wrong mount")
+
+    with pytest.raises(ValueError, match="mount mismatch"):
+        metrics.prediction_error(wrong_mount(poses), poses)
+    with pytest.raises(ValueError, match="mount"):
+        metrics.holdout(poses, wrong_mount, n_splits=4)
+
+
 def test_held_out_error_exceeds_the_in_sample_residual():
     root = np.random.default_rng(SEED)
     rot_gaps, trans_gaps = [], []
+    held_rot, held_trans, train_rot, train_trans = [], [], [], []
     for _ in range(40):
         rng = np.random.default_rng(root.integers(1 << 62))
         s = sim.session(rng, mount="eye_in_hand", n=10, views="orbit", noise=NOISE)
@@ -394,11 +501,50 @@ def test_held_out_error_exceeds_the_in_sample_residual():
         assert all(f.cal.converged for f in h.folds)
         rot_gaps.append(h.rot_gap)
         trans_gaps.append(h.trans_gap)
+        held_rot.append(np.degrees(h.rot_rms))
+        held_trans.append(h.trans_rms * 1e3)
+        train_rot.append(np.degrees(h.train_rot_rms))
+        train_trans.append(h.train_trans_rms * 1e3)
 
     assert min(rot_gaps) > 1.0
     assert min(trans_gaps) > 1.0
-    assert np.mean(rot_gaps) == pytest.approx(1.3183, abs=0.02)
-    assert np.mean(trans_gaps) == pytest.approx(1.3079, abs=0.02)
+    assert np.mean(rot_gaps) == pytest.approx(1.31834, abs=1e-3)
+    assert np.mean(trans_gaps) == pytest.approx(1.30791, abs=1e-3)
+    assert (min(rot_gaps), max(rot_gaps)) == pytest.approx((1.18038, 1.46484), abs=1e-3)
+    assert (min(trans_gaps), max(trans_gaps)) == pytest.approx((1.15979, 1.52052), abs=1e-3)
+
+    assert np.mean(train_rot) == pytest.approx(0.076533, rel=1e-4)
+    assert np.mean(train_trans) == pytest.approx(0.795786, rel=1e-4)
+    assert np.mean(held_rot) == pytest.approx(0.101051, rel=1e-4)
+    assert np.mean(held_trans) == pytest.approx(1.041499, rel=1e-4)
+
+    assert h.rot_rms == pytest.approx(float(np.sqrt(np.mean(h.rot_rad**2))), rel=1e-14)
+    assert h.trans_rms == pytest.approx(float(np.sqrt(np.mean(h.trans_m**2))), rel=1e-14)
+    assert h.train_rot_rms == pytest.approx(
+        float(np.sqrt(np.mean(h.train_rot_rad**2))), rel=1e-14
+    )
+    assert h.train_trans_rms == pytest.approx(
+        float(np.sqrt(np.mean(h.train_trans_m**2))), rel=1e-14
+    )
+    assert h.rot_rms > np.mean(np.abs(h.rot_rad))
+
+
+def test_the_headline_gap_does_not_need_a_fitter_seeded_from_the_truth():
+    root = np.random.default_rng(SEED)
+    closed, seeded = [], []
+    for _ in range(12):
+        rng = np.random.default_rng(root.integers(1 << 62))
+        s = sim.session(rng, mount="eye_in_hand", n=10, views="orbit", noise=NOISE)
+        hc = metrics.holdout(s.poses, _closed_form_fitter, n_splits=5)
+        hs = metrics.holdout(s.poses, _fitter(s.rig), n_splits=5)
+        assert all(f.cal.converged for f in hc.folds)
+        closed.append((hc.rot_gap, hc.trans_gap))
+        seeded.append((hs.rot_gap, hs.trans_gap))
+
+    closed, seeded = np.array(closed), np.array(seeded)
+    assert np.max(np.abs(closed - seeded)) < 1e-6
+    assert np.mean(closed[:, 0]) == pytest.approx(1.30614, abs=1e-3)
+    assert np.mean(closed[:, 1]) == pytest.approx(1.27516, abs=1e-3)
 
 
 def test_the_gap_shrinks_as_shots_are_added():
@@ -412,8 +558,8 @@ def test_the_gap_shrinks_as_shots_are_added():
             rot.append(metrics.holdout(s.poses, _fitter(s.rig), n_splits=5).rot_gap)
         gaps[n] = float(np.mean(rot))
     assert gaps[40] < gaps[10]
-    assert gaps[10] == pytest.approx(1.32, abs=0.05)
-    assert gaps[40] == pytest.approx(1.07, abs=0.03)
+    assert gaps[10] == pytest.approx(1.30614, abs=1e-3)
+    assert gaps[40] == pytest.approx(1.07676, abs=1e-3)
 
 
 def test_ground_truth_error_recovers_a_known_offset(rng):
