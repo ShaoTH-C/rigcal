@@ -133,9 +133,12 @@ def refine(
             return np.linalg.inv(_sensor_covariance(data, X, sensor, joint))
         return _strobl_weights(r) if auto_weight else omega0
 
+    def objective(r: np.ndarray, omega: np.ndarray) -> float:
+        return _profile_cost(r) if auto_weight else _cost(r, omega, loss, loss_scale)
+
     r, J = evaluate(X, Z)
     omega = weights(X, r)
-    cost = _cost(r, omega, loss, loss_scale)
+    obj = objective(r, omega)
     lam = damping
     iterations = 0
     converged = False
@@ -155,17 +158,18 @@ def refine(
         Xn = X @ se3.exp_se3(step[:6])
         Zn = None if not joint else Z @ se3.exp_se3(step[6:])
         rn, Jn = evaluate(Xn, Zn)
-        omega_n = weights(Xn, rn)
-        cost_n = _cost(rn, omega_n, loss, loss_scale)
 
-        if cost_n <= cost or auto_weight:
-            X, Z, r, J, omega = Xn, Zn, rn, Jn, omega_n
+        # old weights on both sides, or this compares two different costs
+        if _cost(rn, omega, loss, loss_scale) <= _cost(r, omega, loss, loss_scale):
+            X, Z, r, J = Xn, Zn, rn, Jn
+            omega = weights(X, r)
             lam = max(lam * 0.3, damping)
-            if np.max(np.abs(step)) < tol or abs(cost - cost_n) <= tol * max(cost, 1e-30):
-                cost = cost_n
+            obj_n = objective(r, omega)
+            if np.max(np.abs(step)) < tol or abs(obj - obj_n) <= tol * max(abs(obj), 1e-30):
+                obj = obj_n
                 converged = True
                 break
-            cost = cost_n
+            obj = obj_n
         else:
             lam *= 10.0
             if lam > 1e12:
@@ -177,7 +181,7 @@ def refine(
     cov = _safe_inverse(H)
 
     info = {
-        "cost": float(cost),
+        "objective": float(obj),
         "final_lambda": float(lam),
         "sigma_trans_m": float(np.sqrt(1.0 / omega[0, 0, 0])),
         "sigma_rot_rad": float(np.sqrt(1.0 / omega[0, 3, 3])),
@@ -190,9 +194,30 @@ def refine(
         S = motion_residual_covariance(data.source, data, X, sensor)
         cov = sandwich_covariance(J, W, S)
         info["naive_cov"] = _safe_inverse(np.einsum("nki,nkl,nlj->ij", J, W, J))
+    warn = []
+    if not converged:
+        warn.append(f"gauss-newton stopped after {iterations} iterations without converging")
+    if cov is None:
+        warn.append(
+            "the information matrix is rank deficient, so there is no covariance: some degree "
+            "of freedom is not determined by this data. Run rigcal.diagnostics.observability() "
+            "to see which one."
+        )
+    if auto_weight:
+        warn.append(
+            "weights were estimated from the residuals themselves (Strobl's fixed point); they "
+            "will absorb a systematic bias as if it were noise. Pass a SensorNoise to avoid it."
+        )
+    elif sensor is None:
+        warn.append(
+            "weights were passed through without being transported into the residual frame, so "
+            "the covariance is optimistic. Pass a SensorNoise instead."
+        )
+
     return Calibration(
         X=X,
         Z=Z,
+        warnings=tuple(warn),
         mount=data.source.mount if isinstance(data, MotionSet) else data.mount,
         method="mle" if loss == "l2" else f"mle+{loss}",
         n_shots=len(data.source) if isinstance(data, MotionSet) else n,
@@ -211,6 +236,14 @@ def _sensor_covariance(data, X, sensor: SensorNoise, joint: bool) -> np.ndarray:
     if joint:
         return residual_covariance(data, X, sensor)
     return motion_residual_blocks(data.source, data, X, sensor)
+
+
+def _profile_cost(r: np.ndarray) -> float:
+    # the quadratic cost is always 6n under Strobl's weights
+    n = len(r)
+    var_t = max(np.mean(np.sum(r[:, :3] ** 2, axis=1)) / 3.0, 1e-300)
+    var_r = max(np.mean(np.sum(r[:, 3:] ** 2, axis=1)) / 3.0, 1e-300)
+    return 3.0 * n * (np.log(var_t) + np.log(var_r))
 
 
 def _cost(r: np.ndarray, omega: np.ndarray, loss: Loss, scale: float) -> float:

@@ -93,14 +93,37 @@ def test_recover_Z_is_exact_without_noise(rng):
 
 def test_strobl_weighting_converges_from_any_starting_ratio(rng):
     s = _noisy(rng, n=12, cam_rot_deg=0.05, cam_trans_mm=0.5)
+    X0 = s.rig.X @ se3.exp_se3(np.array([0.02, -0.03, 0.015, 0.05, -0.06, 0.04]))
+    Z0 = s.rig.Z @ se3.exp_se3(np.array([0.01, 0.02, -0.01, 0.03, 0.02, -0.04]))
     answers = []
     for ratio in (1e-2, 1e-1, 1.0, 1e1, 1e2):
-        cal = mle.refine(
-            s.poses, s.rig.X, s.rig.Z, sigma=(1e-3 * ratio, 1e-3), auto_weight=True
-        )
+        cal = mle.refine(s.poses, X0, Z0, sigma=(1e-3 * ratio, 1e-3), auto_weight=True)
+        assert cal.iterations > 1, "auto weighting stopped after a single step"
         answers.append(cal.X)
     spread = max(se3.pose_error(a, answers[0])[1] for a in answers)
     assert spread < 1e-9, f"auto weighting did not converge to one answer, spread {spread:.2e} m"
+
+
+def test_auto_weight_is_not_worse_than_a_hand_set_sigma(rng):
+    s = _noisy(rng, n=20, cam_rot_deg=0.05, cam_trans_mm=0.5)
+    X0 = s.rig.X @ se3.exp_se3(np.array([0.02, -0.03, 0.015, 0.05, -0.06, 0.04]))
+    Z0 = s.rig.Z @ se3.exp_se3(np.array([0.01, 0.02, -0.01, 0.03, 0.02, -0.04]))
+    auto = mle.refine(s.poses, X0, Z0, auto_weight=True)
+    fixed = mle.refine(
+        s.poses, X0, Z0, auto_weight=False, sigma=(0.5e-3, np.radians(0.05))
+    )
+    assert auto.iterations > 1
+    assert se3.pose_error(auto.X, s.rig.X)[0] < 1.3 * se3.pose_error(fixed.X, s.rig.X)[0]
+
+
+def test_reweighted_quadratic_is_constant_so_it_cannot_be_the_objective(rng):
+    s = _noisy(rng, n=9, cam_rot_deg=0.05, cam_trans_mm=0.5)
+    for X, Z in ((s.rig.X, s.rig.Z), (s.rig.X @ se3.exp_se3(np.full(6, 0.05)), s.rig.Z)):
+        r = mle.residual_axzb(X, Z, s.poses)
+        assert np.isclose(mle._cost(r, mle._strobl_weights(r), "l2", 2.5), 6 * len(s.poses))
+    near = mle.residual_axzb(s.rig.X, s.rig.Z, s.poses)
+    far = mle.residual_axzb(s.rig.X @ se3.exp_se3(np.full(6, 0.05)), s.rig.Z, s.poses)
+    assert mle._profile_cost(near) < mle._profile_cost(far)
 
 
 def test_fixed_weighting_does_depend_on_the_ratio(rng):
@@ -168,6 +191,20 @@ def test_degenerate_geometry_yields_no_covariance(rng):
     s = sim.session(rng, n=10, views="translation_only", noise=sim.NoiseModel(0.01, 0.1))
     cal = mle.refine(s.poses.motions("all"), s.rig.X, auto_weight=False, sigma=(1e-3, 1e-3))
     assert cal.cov is None
+    assert not cal.trustworthy
+    assert any("rank deficient" in w for w in cal.warnings)
+
+
+def test_untransported_weights_are_flagged(rng):
+    s = _noisy(rng, n=8, cam_rot_deg=0.05, cam_trans_mm=0.5)
+    flat = mle.refine(s.poses, s.rig.X, s.rig.Z, auto_weight=False, sigma=(1e-3, 1e-3))
+    assert any("optimistic" in w for w in flat.warnings)
+    auto = mle.refine(s.poses, s.rig.X, s.rig.Z, auto_weight=True)
+    assert any("systematic bias" in w for w in auto.warnings)
+    good = mle.refine(s.poses, s.rig.X, s.rig.Z, sigma=U.SensorNoise())
+    assert good.trustworthy and good.warnings == ()
+    assert good.warn("hello").warnings == ("hello",)
+    assert good.warn("hello").warn("hello").warnings == ("hello",)
 
 
 def test_calibration_summary_and_roundtrip(rng):

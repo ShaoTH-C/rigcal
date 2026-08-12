@@ -29,6 +29,7 @@ class Calibration:
     residuals: np.ndarray | None = field(default=None, repr=False)
     converged: bool | None = None
     iterations: int | None = None
+    warnings: tuple[str, ...] = ()
     info: dict = field(default_factory=dict, repr=False)
 
     def __post_init__(self) -> None:
@@ -48,6 +49,17 @@ class Calibration:
             if C.shape != (6, 6):
                 raise ValueError(f"{name} must be (6, 6), got {C.shape}")
             object.__setattr__(self, name, C)
+
+    @property
+    def trustworthy(self) -> bool:
+        return not self.warnings and self.converged is not False
+
+    def warn(self, message: str) -> Calibration:
+        from dataclasses import replace
+
+        if message in self.warnings:
+            return self
+        return replace(self, warnings=(*self.warnings, message))
 
     def names(self) -> tuple[str, str]:
         if self.mount == "eye_in_hand":
@@ -124,6 +136,7 @@ class Calibration:
                 f"  {'converged' if self.converged else 'DID NOT CONVERGE'}"
                 + (f" in {self.iterations} iterations" if self.iterations else "")
             )
+        lines.extend(f"  WARNING   {w}" for w in self.warnings)
         return "\n".join(lines)
 
     def to_dict(self) -> dict:
@@ -147,4 +160,6 @@ class Calibration:
         if self.converged is not None:
             out["converged"] = bool(self.converged)
             out["iterations"] = self.iterations
+        if self.warnings:
+            out["warnings"] = list(self.warnings)
         return out
