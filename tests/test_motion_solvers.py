@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import itertools
 import warnings
 
@@ -12,6 +13,10 @@ from rigcal.solvers.mle import residual_axxb
 from rigcal.solvers.motion import (
     SOLVERS,
     DegenerateMotionWarning,
+    _left_matrix,
+    _pure,
+    _right_matrix,
+    _unit_axes,
     andreff,
     daniilidis,
     horaud,
@@ -64,6 +69,58 @@ def _turn(angle_deg: float) -> np.ndarray:
 def _errors(X: np.ndarray, truth: np.ndarray) -> tuple[float, float]:
     rot, trans = se3.pose_error(X, truth)
     return float(rot), float(trans)
+
+
+def _warnings_from(solver, motions) -> list[warnings.WarningMessage]:
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        with contextlib.suppress(ValueError):
+            solver(motions)
+    return [w for w in caught if issubclass(w.category, DegenerateMotionWarning)]
+
+
+def _rescale_translations(motions: MotionSet, k: float) -> MotionSet:
+    R_A, t_A = se3.to_Rt(motions.A)
+    R_B, t_B = se3.to_Rt(motions.B)
+    return MotionSet(
+        A=se3.from_Rt(R_A, t_A * k), B=se3.from_Rt(R_B, t_B * k), pairs=motions.pairs
+    )
+
+
+def _andreff_block(motions: MotionSet) -> tuple[np.ndarray, np.ndarray]:
+    # Andreff eq (10) only, before eq (15) and the projection
+    R_A, t_A = se3.to_Rt(motions.A)
+    R_B, t_B = se3.to_Rt(motions.B)
+    m = len(motions)
+    scale = float(np.sqrt(np.mean(np.sum(t_A**2, axis=-1) + np.sum(t_B**2, axis=-1))))
+    kron = np.einsum("mij,mkl->mikjl", R_A, R_B).reshape(m, 9, 9)
+    axes = np.zeros((m, 3, 9))
+    for i in range(3):
+        axes[:, i, 3 * i : 3 * i + 3] = t_B / scale
+    M = np.concatenate(
+        [
+            np.concatenate([np.eye(9) - kron, np.zeros((m, 9, 3))], axis=2),
+            np.concatenate([axes, np.eye(3) - R_A], axis=2),
+        ],
+        axis=1,
+    ).reshape(12 * m, 12)
+    rhs = np.concatenate([np.zeros((m, 9)), t_A / scale], axis=1).reshape(-1)
+    s = np.linalg.svd(M, compute_uv=False)
+    cut = 1e-8 * max(s[0], np.sqrt(m))
+    x = np.linalg.lstsq(M, rhs, rcond=cut / s[0])[0]
+    return x[:9].reshape(3, 3), x[9:] * scale
+
+
+def _horaud_form(motions: MotionSet, full_quaternions: bool) -> np.ndarray:
+    R_A = se3.to_Rt(motions.A)[0]
+    R_B = se3.to_Rt(motions.B)[0]
+    if full_quaternions:
+        v_A, v_B = se3.rot_to_quat(R_A, scalar_first=True), se3.rot_to_quat(R_B, True)
+    else:
+        v_A, v_B = _pure(_unit_axes(R_A)), _pure(_unit_axes(R_B))
+    D = _left_matrix(v_A) - _right_matrix(v_B)
+    V = np.linalg.eigh(np.einsum("mij,mik->jk", D, D))[1]
+    return se3.quat_to_rot(V[:, 0], scalar_first=True)
 
 
 def test_registry_is_the_five_methods_plus_the_filtered_variant():
@@ -143,6 +200,131 @@ def test_two_motions_from_three_simulated_shots(rng, name):
     assert len(motions) == 2
     rot, trans = _errors(SOLVERS[name](motions), session.rig.X)
     assert rot < 1e-9 and trans < 1e-9, f"{name}: {rot:.3e} rad, {trans:.3e} m"
+
+
+@pytest.mark.parametrize(
+    "angle_deg, trans_tol", [(0.02, 1e-10), (0.005, 1e-9), (0.002, 1e-8), (0.001, 1e-7)]
+)
+def test_thousandth_of_a_degree_motions_are_small_not_degenerate(rng, angle_deg, trans_tol):
+    # R_A - I is O(theta), the translation loses two digits per decade of angle
+    axes = rng.normal(size=(8, 3))
+    axes /= np.linalg.norm(axes, axis=1, keepdims=True)
+    offsets = rng.normal(size=(8, 3)) * 0.2
+    X = _turn(37.0)
+    motions = _handmade(
+        X, np.stack([_screw(angle_deg, axes[i], offsets[i]) for i in range(8)])
+    )
+    for name in [n for n in NAMES if n != "tsai_filtered"]:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rot, trans = _errors(SOLVERS[name](motions), X)
+        assert rot < 1e-11, f"{name} at {angle_deg} deg: {rot:.3e} rad"
+        assert trans < trans_tol, f"{name} at {angle_deg} deg: {trans:.3e} m"
+
+
+@pytest.mark.parametrize("angle_deg", [0.02, 0.005, 0.002, 0.001])
+def test_small_motions_about_one_axis_are_still_caught(angle_deg):
+    motions = _handmade(
+        _turn(37.0),
+        np.stack(
+            [
+                _screw(angle_deg * k, [0.0, 0.0, 1.0], [0.2 * k, -0.05, 0.11 * k])
+                for k in (1, 2, 3)
+            ]
+        ),
+    )
+    said = [str(w.message) for w in _warnings_from(park, motions)]
+    assert any("axis correlation" in s for s in said), said
+
+
+def test_park_projects_away_a_reflection_that_park_m_returns():
+    session = sim.session(
+        np.random.default_rng([99, 0]),
+        n=4,
+        views="tremble",
+        noise=sim.NoiseModel(cam_rot_deg=3.0, cam_trans_mm=0.0),
+    )
+    motions = session.poses.motions("all")
+    alpha = se3.log_so3(se3.to_Rt(motions.A)[0])
+    beta = se3.log_so3(se3.to_Rt(motions.B)[0])
+    M = beta.T @ alpha
+    w, Q = np.linalg.eigh(M.T @ M)
+    raw = (Q * (1.0 / np.sqrt(w))) @ Q.T @ M.T
+
+    assert np.linalg.det(M) < 0.0, "this seed is supposed to be the reflecting case"
+    assert np.linalg.det(raw) < 0.0, "the unprojected polar factor should be improper here"
+    X = park(motions)
+    assert np.linalg.det(se3.to_Rt(X)[0]) > 0.0
+    assert se3.is_se3(X)
+
+
+def test_horaud_is_the_unit_axis_form_and_not_opencvs():
+    session = sim.session(
+        np.random.default_rng([SEED, 0, 1000]),
+        n=12,
+        views="orbit",
+        noise=sim.NoiseModel(cam_rot_deg=1.0, cam_trans_mm=0.0),
+    )
+    motions = session.poses.motions("all")
+    R_shipped = se3.to_Rt(horaud(motions))[0]
+    unit = _horaud_form(motions, full_quaternions=False)
+    full = _horaud_form(motions, full_quaternions=True)
+
+    assert np.max(np.abs(R_shipped - unit)) < 1e-12
+    gap = float(se3.rotation_angle(R_shipped.T @ full))
+    assert gap / DEG > 1e-3, f"the two formulations agree to {gap / DEG:.2e} deg"
+    print(f"\nhoraud, unit axes vs full quaternions on one session: {gap / DEG:.5f} deg apart")
+
+
+def test_andreff_answers_the_same_rig_in_metres_and_in_millimetres():
+    session = sim.session(
+        np.random.default_rng([SEED, 0, 1000]),
+        n=8,
+        views="orbit",
+        noise=sim.NoiseModel(cam_rot_deg=1.0, cam_trans_mm=0.5),
+    )
+    motions = session.poses.motions("all")
+    in_m = andreff(motions)
+    in_mm = andreff(_rescale_translations(motions, 1000.0))
+    R_mm, t_mm = se3.to_Rt(in_mm)
+    rot, trans = _errors(se3.from_Rt(R_mm, t_mm / 1000.0), in_m)
+    assert rot < 1e-12, f"{rot:.3e} rad apart"
+    assert trans < 1e-12, f"{trans:.3e} m apart"
+
+
+def test_andreff_eq15_flips_a_reflected_rotation_block():
+    session = sim.session(
+        np.random.default_rng([SEED, 18, 3, 10]),
+        n=3,
+        views="orbit",
+        noise=sim.NoiseModel(cam_rot_deg=10.0, cam_trans_mm=1.0),
+    )
+    motions = session.poses.motions("all")
+    V, t = _andreff_block(motions)
+    assert np.linalg.det(V) < 0.0, "this seed is supposed to produce an improper block"
+
+    X = andreff(motions)
+    assert np.allclose(X, se3.from_Rt(se3.project_so3(-V), t), atol=1e-12)
+    unflipped = se3.project_so3(V)
+    assert abs(float(se3.rotation_angle(se3.to_Rt(X)[0].T @ unflipped)) - np.pi) < 1e-9
+
+
+@pytest.mark.parametrize("n_motions", [2, 3, 4])
+def test_a_robot_that_only_rotates_about_its_own_origin(n_motions):
+    axes = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.2], [0.3, -0.4, 1.0], [-0.2, 0.7, 0.3])
+    X = se3.from_Rt(se3.exp_so3(np.array([0.31, -0.22, 0.47])), np.array([0.05, -0.02, 0.09]))
+    motions = _handmade(
+        X, np.stack([_screw(50.0 + 15 * i, axes[i], [0.0, 0.0, 0.0]) for i in range(n_motions)])
+    )
+    assert np.max(np.abs(se3.to_Rt(motions.A)[1])) == 0.0, "the robot must not translate"
+    assert np.max(np.abs(se3.to_Rt(motions.B)[1])) > 1e-3, "the camera must"
+
+    for name in NAMES:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            rot, trans = _errors(SOLVERS[name](motions), X)
+        assert rot < 1e-9, f"{name}: {rot:.3e} rad"
+        assert trans < 1e-9, f"{name}: {trans:.3e} m"
 
 
 def test_tsai_filter_changes_the_estimator():
@@ -276,6 +458,28 @@ def test_parallel_axes_warn_rather_than_return_a_confident_number():
         assert se3.is_se3(X_hat), name
 
 
+def test_the_warning_is_attributed_to_the_line_that_called_the_solver(rng):
+    motions = _clean(rng, views="turntable").poses.motions("all")
+    for name, solver in SOLVERS.items():
+        found = _warnings_from(solver, motions)
+        assert found, name
+        for w in found:
+            assert w.filename == __file__, f"{name} blamed {w.filename}:{w.lineno}"
+
+
+def test_the_remedy_matches_the_degeneracy(rng):
+    turntable = _clean(rng, views="turntable").poses.motions("all")
+    gantry = _clean(np.random.default_rng(SEED), views="translation_only").poses.motions("all")
+    assert np.max(gantry.angles) < 1e-12, "this generator must not rotate"
+
+    for name, solver in SOLVERS.items():
+        for w in _warnings_from(solver, turntable):
+            assert "not parallel to the others" in str(w.message), name
+        for w in _warnings_from(solver, gantry):
+            assert "Add a motion that rotates" in str(w.message), name
+            assert "not parallel" not in str(w.message), name
+
+
 @pytest.mark.parametrize("mount", MOUNTS)
 def test_pure_translation_is_never_answered_silently(rng, mount):
     session = _clean(rng, mount=mount, views="translation_only")
@@ -318,6 +522,16 @@ def test_pure_translation_is_never_answered_silently(rng, mount):
 NOISE_LEVELS = (0.01, 0.05, 0.2, 1.0)
 NOISE_TRIALS = 50
 
+# median deg and mm at the lowest level, measured with these seeds
+LEVEL0 = {
+    "tsai": (0.00651, 0.06746),
+    "tsai_filtered": (0.00716, 0.07589),
+    "park": (0.00682, 0.06841),
+    "horaud": (0.00750, 0.07015),
+    "andreff": (0.00664, 0.09204),
+    "daniilidis": (0.00664, 0.06552),
+}
+
 
 def test_noise_sweep(capsys):
     rot = {n: {lv: [] for lv in NOISE_LEVELS} for n in NAMES}
@@ -354,15 +568,26 @@ def test_noise_sweep(capsys):
         print()
         print(table(trans, "translation error of X, mm"))
 
+    med_r = {n: [float(np.median(rot[n][lv])) for lv in NOISE_LEVELS] for n in NAMES}
+    med_t = {n: [float(np.median(trans[n][lv])) for lv in NOISE_LEVELS] for n in NAMES}
+
     for name in NAMES:
-        med_r = [float(np.median(rot[name][lv])) for lv in NOISE_LEVELS]
-        med_t = [float(np.median(trans[name][lv])) for lv in NOISE_LEVELS]
-        assert med_r[0] < 0.03, f"{name}: {med_r[0]:.4f} deg at 0.01 deg of camera noise"
-        assert med_t[0] < 0.3, f"{name}: {med_t[0]:.4f} mm at 0.01 deg of camera noise"
-        for series, label in ((med_r, "rotation"), (med_t, "translation")):
+        ref_r, ref_t = LEVEL0[name]
+        assert med_r[name][0] < 1.5 * ref_r, f"{name}: {med_r[name][0]:.5f} vs {ref_r} deg"
+        assert med_t[name][0] < 1.5 * ref_t, f"{name}: {med_t[name][0]:.5f} vs {ref_t} mm"
+        for series, label in ((med_r[name], "rotation"), (med_t[name], "translation")):
             for lo, hi in itertools.pairwise(series):
-                assert hi > 1.5 * lo, f"{name} {label} is not monotone in noise: {series}"
+                assert hi > 3.0 * lo, f"{name} {label} is not monotone in noise: {series}"
             assert 20.0 < series[-1] / series[0] < 500.0, f"{name} {label}: {series}"
+
+    for level in (2, 3):
+        assert med_r["andreff"][level] == min(med_r[n][level] for n in NAMES), (
+            f"andreff is no longer the best rotation at {NOISE_LEVELS[level]} deg"
+        )
+        assert med_r["park"][level] == min(med_r[n][level] for n in TWO_STAGE), (
+            f"park is no longer the best two-stage rotation at {NOISE_LEVELS[level]} deg"
+        )
+    assert med_t["andreff"][3] > 2.0 * min(med_t[n][3] for n in NAMES)
 
 
 @pytest.mark.parametrize("name", NAMES)

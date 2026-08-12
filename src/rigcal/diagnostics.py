@@ -16,6 +16,7 @@ __all__ = [
     "axis_spread",
     "rotation_angles",
     "screw_pitch",
+    "pitch_defined",
     "degeneracies",
     "report",
     "MIN_ANGLE_RAD",
@@ -65,11 +66,19 @@ def rotation_angles(motions: MotionSet) -> np.ndarray:
 
 
 def screw_pitch(T: np.ndarray) -> np.ndarray:
+    """Translation along the screw axis, metres"""
     n, _ = _axes_angles(T)
     return np.sum(n * se3.to_Rt(T)[1], axis=-1)
 
 
+def pitch_defined(motions: MotionSet) -> np.ndarray:
+    _, th_a = _axes_angles(motions.A)
+    _, th_b = _axes_angles(motions.B)
+    return np.minimum(th_a, th_b) > MIN_ANGLE_RAD
+
+
 def screw_congruence(motions: MotionSet) -> np.ndarray:
+    """Screw angle and pitch mismatch, rad and m. Zero for any X without noise"""
     _, th_a = _axes_angles(motions.A)
     _, th_b = _axes_angles(motions.B)
     d_a, d_b = screw_pitch(motions.A), screw_pitch(motions.B)
@@ -90,8 +99,10 @@ def axis_spread(motions: MotionSet) -> float:
     return float(np.clip(1.5 * (1.0 - top / trace), 0.0, 1.0))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, eq=False)
 class Observability:
+    """unobservable rows are [rho, phi] twists in the child frame of X"""
+
     singular_values: np.ndarray
     rank: int
     condition: float
@@ -235,7 +246,8 @@ def observability(
     N = se3.adjoint(se3.inverse(motions.B)) - np.eye(6)
     scale = np.concatenate([np.full(3, 1.0 / L), np.ones(3)])
     M = (N * scale[:, None] / scale).reshape(-1, 6)
-    _, sv, vt = np.linalg.svd(M)
+    # thin, the full U takes 2.7 GiB at 80 shots
+    _, sv, vt = np.linalg.svd(M, full_matrices=False)
 
     rank = int(np.count_nonzero(sv > rank_tol * sv[0])) if sv[0] > 0.0 else 0
     condition = float(sv[0] / sv[-1]) if rank == 6 else np.inf
@@ -438,6 +450,20 @@ def report(poses: PoseSet, pairing: str = "all") -> str:
     worst = int(np.argmax(congruence[:, 0]))
     i, j = motions.pairs[worst]
 
+    usable = pitch_defined(motions)
+    if usable.any():
+        pitch = congruence[usable, 1]
+        seen = "" if usable.all() else f"   ({int(usable.sum())} of {len(motions)} motions)"
+        pitch_line = (
+            f"                    pitch  rms {_rms(pitch) * 1e3:.4f} mm"
+            f"   max {pitch.max() * 1e3:.4f} mm{seen}"
+        )
+    else:
+        pitch_line = (
+            f"                    pitch  n/a   (no motion turns more than "
+            f"{np.degrees(MIN_ANGLE_RAD):.0f} deg, so there is no screw axis to project onto)"
+        )
+
     lines = [
         f"rigcal diagnostics: {len(poses)} shots, {poses.mount}, solving for {x_name} "
         f"and {z_name}",
@@ -448,9 +474,8 @@ def report(poses: PoseSet, pairing: str = "all") -> str:
         f"axis spread         {axis_spread(motions):.3f}   (0 all parallel, 1 isotropic)",
         f"screw congruence    angle  rms {np.degrees(_rms(congruence[:, 0])):.4f} deg"
         f"   max {np.degrees(congruence[:, 0].max()):.4f} deg",
-        f"                    pitch  rms {_rms(congruence[:, 1]) * 1e3:.4f} mm"
-        f"   max {congruence[:, 1].max() * 1e3:.4f} mm",
-        f"                    worst is motion {worst}, shots {poses.label(i)} and "
+        pitch_line,
+        f"                    worst angle is motion {worst}, shots {poses.label(i)} and "
         f"{poses.label(j)}",
         "",
         str(obs),

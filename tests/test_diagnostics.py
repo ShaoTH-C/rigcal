@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import itertools
+import tracemalloc
+
 import numpy as np
 import pytest
 
 from rigcal import diagnostics as dg
 from rigcal import se3, sim
 from rigcal.data import MotionSet
-from rigcal.solvers.mle import jacobian_axxb, refine
+from rigcal.solvers.mle import jacobian_axxb, refine, residual_axxb
 from rigcal.uncertainty import SensorNoise
 
 SEED = 20260812
@@ -35,12 +38,63 @@ def _b_axes(motions):
     return np.divide(phi, n, out=np.zeros_like(phi), where=n > 1e-12)
 
 
-def test_stack_is_the_mle_jacobian_at_the_optimum(rng):
+def _descale(L):
+    return np.concatenate([np.full(3, 1.0 / L), np.ones(3)])
+
+
+def _stack(N, L):
+    s = _descale(L)
+    return (N * s[:, None] / s).reshape(-1, 6)
+
+
+def _pairs(n):
+    return np.stack([np.arange(n), np.arange(n) + 1], axis=-1)
+
+
+def test_stack_is_the_mle_jacobian_at_the_optimum(rng, capsys):
     s = _session(rng, "orbit")
     m = s.poses.motions("all")
-    exact = jacobian_axxb(s.rig.X, m)
-    linear = se3.adjoint(se3.inverse(m.B)) - np.eye(6)
-    assert np.allclose(exact, linear, atol=1e-9)
+    inverted = se3.adjoint(se3.inverse(m.B)) - np.eye(6)
+    forward = se3.adjoint(m.B) - np.eye(6)
+
+    assert np.allclose(jacobian_axxb(s.rig.X, m), inverted, atol=1e-9)
+
+    h = 1e-6
+    fd = np.zeros((len(m), 6, 6))
+    for k in range(6):
+        d = np.zeros(6)
+        d[k] = h
+        plus = residual_axxb(s.rig.X @ se3.exp_se3(d), m)
+        minus = residual_axxb(s.rig.X @ se3.exp_se3(-d), m)
+        fd[:, :, k] = (plus - minus) / (2.0 * h)
+
+    o = dg.observability(m)
+    got = np.linalg.svd(_stack(inverted, o.length_scale), compute_uv=False)
+    other = np.linalg.svd(_stack(forward, o.length_scale), compute_uv=False)
+    with capsys.disabled():
+        print(f"\n  central differences vs Ad(B^-1)-I: {np.max(np.abs(fd - inverted)):.3e}"
+              f"   vs Ad(B)-I: {np.max(np.abs(fd - forward)):.3e}"
+              f"   entry scale {np.max(np.abs(inverted)):.3f}")
+        print(f"  condition {got[0] / got[-1]:.4f} shipped, {other[0] / other[-1]:.4f} "
+              f"with Ad(B)-I")
+
+    assert np.max(np.abs(fd - inverted)) < 1e-8
+    assert np.max(np.abs(fd - forward)) > 1.0
+    assert np.allclose(o.singular_values, got, rtol=1e-12)
+    assert not np.allclose(o.singular_values, other, rtol=1e-3)
+
+
+def test_observability_does_not_build_the_left_singular_matrix(capsys):
+    m = _motions(np.random.default_rng(SEED), "orbit", n=40)
+    tracemalloc.start()
+    dg.observability(m)
+    peak = tracemalloc.get_traced_memory()[1] / 2**20
+    tracemalloc.stop()
+    full_u = (6 * len(m)) ** 2 * 8 / 2**20
+    with capsys.disabled():
+        print(f"\n  {len(m)} motions, stack ({6 * len(m)}, 6): peak {peak:.2f} MiB"
+              f"   (a full U would be {full_u:.0f} MiB)")
+    assert peak < 0.02 * full_u
 
 
 def test_condition_number_is_invariant_to_the_length_unit(rng):
@@ -170,14 +224,110 @@ def test_translation_only_loses_the_whole_translation(rng, capsys):
 
 
 def test_tremble_is_full_rank_with_a_bad_condition_number(rng, capsys):
-    o = dg.observability(_motions(rng, "tremble"))
+    m = _motions(rng, "tremble")
+    o = dg.observability(m)
+    M = _stack(se3.adjoint(se3.inverse(m.B)) - np.eye(6), o.length_scale)
+    scaled = o.weakest * _descale(o.length_scale)
+    best = np.linalg.svd(M, full_matrices=False)[2][0]
+
     with capsys.disabled():
         print(f"\n  tremble: rank {o.rank}, cond {o.condition:.2f}, L {o.length_scale:.4f} m, "
               f"spread {o.spread:.3f}, median angle {np.degrees(o.median_angle):.2f} deg")
+        print(f"    |M weakest| {np.linalg.norm(M @ scaled):.5f} = sigma_min "
+              f"{o.singular_values[-1]:.5f}, against sigma_max {o.singular_values[0]:.5f} "
+              f"{np.degrees(np.arccos(abs(scaled @ best))):.1f} deg away")
+        print("    " + dg._describe(o.weakest, "gripper_T_cam", "cam", o.length_scale))
+
     assert o.rank == 6
     assert o.verdict == "ill conditioned"
     assert o.condition > dg.COND_WARN
     assert "barely constrained" in o.explain()
+
+    assert np.linalg.norm(scaled) == pytest.approx(1.0, rel=1e-9)
+    assert np.linalg.norm(M @ scaled) == pytest.approx(o.singular_values[-1], rel=1e-9)
+    assert abs(scaled @ best) < 1e-9, "the weakest direction is not the strongest one"
+    assert "mm per degree" in o.explain(), "a far-off screw axis is described by its components"
+
+
+def _about_line(point, direction, angles):
+    d = np.asarray(direction, float)
+    d = d / np.linalg.norm(d)
+    p = np.asarray(point, float)
+    R = se3.exp_so3(d * np.asarray(angles, float)[:, None])
+    return se3.from_Rt(R, p - (R @ p))
+
+
+def _closed_motions(rng, B):
+    X = sim.make_rig(rng).X
+    return X, MotionSet(A=X @ B @ se3.inverse(X), B=B, pairs=_pairs(len(B)))
+
+
+def test_one_fixed_axis_line_loses_two_degrees_of_freedom(capsys):
+    p = np.array([0.30, -0.20, 0.0])
+    d = np.array([0.0, 0.0, 1.0])
+    X, m = _closed_motions(
+        np.random.default_rng(SEED),
+        _about_line(p, d, [0.4, 0.9, -1.3, 2.0, -0.7, 1.6, -2.2, 1.1]),
+    )
+    o = dg.observability(m)
+
+    with capsys.disabled():
+        print(f"\n  fixed axis line: rank {o.rank}, L {o.length_scale:.4f} m, sv "
+              f"{np.array2string(o.singular_values, precision=3)}")
+        print("    " + "\n    ".join(o.explain().splitlines()))
+
+    assert o.rank == 4
+    assert o.nullity == 2
+    assert o.verdict == "rank deficient"
+
+    for xi in o.unobservable:
+        Xn = X @ se3.exp_se3(xi)
+        assert np.max(np.abs(m.A @ Xn - Xn @ m.B)) < 1e-13
+
+    rot = o.unobservable[:, 3:]
+    assert np.linalg.matrix_rank(rot, tol=1e-9) == 1, "one lost DOF rotates, one does not"
+
+    for L in (None, 0.05, 5.0):
+        basis = dg.observability(m, length_scale=L).unobservable
+        turn = basis[np.argmax(np.linalg.norm(basis[:, 3:], axis=1))]
+        rho, phi = turn[:3], turn[3:]
+        point = np.cross(phi, rho) / (phi @ phi)
+        assert np.allclose(point, p - (p @ d) * d, atol=1e-9), (L, point)
+        assert np.linalg.norm(np.cross(dg._unit(phi), d)) < 1e-9
+
+    text = o.explain()
+    assert "2 of the 6 degrees of freedom" in text
+    assert "the translation of X along [ 0.000,  0.000,  1.000]" in text
+    assert "about the line through [ 0.300, -0.200,  0.000] m" in text
+
+
+def test_translations_in_one_direction_lose_four_degrees_of_freedom(capsys):
+    u = dg._unit(np.array([1.0, -2.0, 0.5]))
+    shift = np.array([0.3, -0.5, 0.8, 1.1, -0.2, 0.65])
+    B = se3.from_Rt(np.broadcast_to(np.eye(3), (len(shift), 3, 3)), shift[:, None] * u)
+    X, m = _closed_motions(np.random.default_rng(SEED), B)
+    o = dg.observability(m)
+
+    with capsys.disabled():
+        print(f"\n  single-direction gantry: rank {o.rank}, sv "
+              f"{np.array2string(o.singular_values, precision=3)}")
+        print("    " + "\n    ".join(o.explain().splitlines()))
+
+    assert o.rank == 2
+    assert o.nullity == 4
+    for xi in o.unobservable:
+        Xn = X @ se3.exp_se3(xi)
+        assert np.max(np.abs(m.A @ Xn - Xn @ m.B)) < 1e-13
+
+    rot = o.unobservable[:, 3:]
+    assert np.linalg.matrix_rank(rot, tol=1e-9) == 1
+    turn = dg._unit(rot[np.argmax(np.linalg.norm(rot, axis=1))])
+    assert np.linalg.norm(np.cross(turn, u)) < 1e-9
+
+    text = o.explain()
+    assert "4 of the 6 degrees of freedom" in text
+    assert "the whole translation of X" in text
+    assert f"the rotation of X about {dg._vec(u)}" in text
 
 
 def test_screw_congruence_is_zero_on_a_consistent_pair(rng):
@@ -228,6 +378,65 @@ def test_screw_congruence_separates_flipped_shots(rng, capsys):
               f"{np.median(c[touched, 1]) * 1e3:.4f} mm")
     assert np.median(c[touched, 0]) > 10.0 * c[~touched, 0].max()
     assert np.median(c[touched, 1]) > 10.0 * c[~touched, 1].max()
+
+
+def test_pitch_is_noise_when_the_motions_do_not_turn(capsys):
+    theta, pitch = [], []
+    for scale in (1.0, 0.6, 0.3, 0.12, 0.05, 0.02):
+        rng = np.random.default_rng(SEED)
+        views = sim.orbit_views(rng, 16)
+        R, t = se3.to_Rt(views)
+        small = se3.from_Rt(se3.exp_so3(se3.log_so3(R) * scale), t)
+        m = _session(np.random.default_rng(SEED), small, n=16, noise=NOISE).poses.motions("all")
+        c = dg.screw_congruence(m)
+        theta.append(np.minimum(dg._axes_angles(m.A)[1], dg._axes_angles(m.B)[1]))
+        pitch.append(c[:, 1])
+    theta, pitch = np.concatenate(theta), np.concatenate(pitch)
+
+    edges = np.array([0.0, 1.0, 2.0, 5.0, 10.0, 20.0, 45.0, 180.0]) * DEG
+    table = []
+    for lo, hi in itertools.pairwise(edges):
+        sel = (theta >= lo) & (theta < hi)
+        table.append((np.degrees(lo), np.degrees(hi), int(sel.sum()), _rms(pitch[sel]) * 1e3))
+    with capsys.disabled():
+        print(f"\n  pitch residual by min(theta_A, theta_B), 0.05 deg / 0.5 mm, seed {SEED}")
+        print("    band (deg)          n   rms (mm)   masked")
+        for lo, hi, n, r in table:
+            print(f"    {lo:6.1f} - {hi:6.1f}  {n:5d}   {r:8.3f}   "
+                  f"{'yes' if lo < np.degrees(dg.MIN_ANGLE_RAD) else 'no'}")
+
+    floor = table[-1][3]
+    dropped = [r for lo, _, _, r in table if lo < np.degrees(dg.MIN_ANGLE_RAD)]
+    kept = [r for lo, _, _, r in table if lo >= np.degrees(dg.MIN_ANGLE_RAD)]
+    assert min(dropped) > 5.0 * floor, "the cut has to remove rows that are far off the floor"
+    assert max(kept) < 6.0 * floor, "and keep rows that are within reach of it"
+    assert dropped == sorted(dropped, reverse=True)
+
+    s = _session(np.random.default_rng(SEED), "translation_only", n=8, noise=NOISE)
+    m = s.poses.motions("all")
+    c = dg.screw_congruence(m)
+    text = dg.report(s.poses)
+    with capsys.disabled():
+        print(f"\n  clean 8-shot gantry, no outliers: unmasked pitch rms "
+              f"{_rms(c[:, 1]) * 1e3:.4f} mm, max {c[:, 1].max() * 1e3:.4f} mm, "
+              f"angle rms {np.degrees(_rms(c[:, 0])):.4f} deg")
+        print("    report says: "
+              + next(ln for ln in text.splitlines() if "pitch" in ln).strip())
+
+    assert not dg.pitch_defined(m).any()
+    assert c[:, 1].max() * 1e3 > 5.0 * 73.0, "the number report() would have printed"
+    assert np.degrees(c[:, 0].max()) < 0.5, "while the angle column stays at the noise floor"
+    assert "pitch  n/a" in text
+    assert f"{c[:, 1].max() * 1e3:.4f}" not in text
+
+    turntable = _motions(np.random.default_rng(SEED), "turntable", noise=NOISE)
+    c = dg.screw_congruence(turntable)
+    ok = dg.pitch_defined(turntable)
+    with capsys.disabled():
+        print(f"  turntable: {int(ok.sum())} of {len(ok)} motions defined, pitch max "
+              f"{c[:, 1].max() * 1e3:.4f} mm unmasked, {c[ok, 1].max() * 1e3:.4f} mm masked")
+    assert not ok.all() and ok.any()
+    assert c[ok, 1].max() < 0.1 * c[:, 1].max()
 
 
 def _half_turn_motions(rng, n, gap_deg):
@@ -296,12 +505,47 @@ def test_axis_spread_on_the_scenarios(capsys):
     assert out["translation_only"] == 0.0
 
 
-def test_rotation_angles_agree_with_both_streams(rng):
-    m = _motions(rng, "orbit")
-    assert np.allclose(dg.rotation_angles(m), m.angles, atol=1e-15)
-    assert np.allclose(
-        dg.rotation_angles(m), se3.rotation_angle(se3.to_Rt(m.B)[0]), atol=1e-12
-    )
+def test_axis_spread_weights_by_the_rotation_angle(capsys):
+    rng = np.random.default_rng(SEED)
+    tiny = rng.normal(size=(40, 3))
+    tiny /= np.linalg.norm(tiny, axis=-1, keepdims=True)
+    phi = np.concatenate([np.tile([0.0, 0.0, 86.0 * DEG], (4, 1)), tiny * 0.2 * DEG])
+    A = se3.from_Rt(se3.exp_so3(phi), np.zeros((len(phi), 3)))
+    m = MotionSet(A=A, B=A, pairs=_pairs(len(phi)))
+
+    axes = dg._axes_angles(m.A)[0]
+    scatter = axes.T @ axes
+    unweighted = float(np.clip(
+        1.5 * (1.0 - np.linalg.eigvalsh(scatter)[-1] / np.trace(scatter)), 0.0, 1.0
+    ))
+    weighted = dg.axis_spread(m)
+    with capsys.disabled():
+        print(f"\n  4 x 86 deg about z + 40 x 0.2 deg random: weighted {weighted:.4f}, "
+              f"unweighted {unweighted:.4f}, threshold {dg.MIN_AXIS_SPREAD}")
+
+    assert weighted < dg.MIN_AXIS_SPREAD, "the set is degenerate and has to score as degenerate"
+    assert unweighted > 0.8, "and it looks isotropic to an unweighted count"
+    assert "parallel_axes" in {d.name for d in dg.degeneracies(m)}
+
+
+def test_rotation_angles_come_from_the_robot_stream(rng, capsys):
+    clean = _motions(np.random.default_rng(SEED), "orbit")
+    a_clean = se3.rotation_angle(se3.to_Rt(clean.A)[0])
+    b_clean = se3.rotation_angle(se3.to_Rt(clean.B)[0])
+
+    m = _motions(rng, "orbit", noise=NOISE)
+    got = dg.rotation_angles(m)
+    a_side = se3.rotation_angle(se3.to_Rt(m.A)[0])
+    b_side = se3.rotation_angle(se3.to_Rt(m.B)[0])
+    with capsys.disabled():
+        print(f"\n  noise-free |A - B| {np.max(np.abs(a_clean - b_clean)):.3e} rad, "
+              f"at 0.05 deg / 0.5 mm {np.max(np.abs(a_side - b_side)):.3e} rad")
+
+    assert np.max(np.abs(a_clean - b_clean)) < 1e-14
+    assert np.max(np.abs(a_side - b_side)) > 1e-4, "the streams have to disagree to pin a choice"
+    assert np.array_equal(got, a_side)
+    assert not np.allclose(got, b_side, atol=1e-6)
+    assert np.array_equal(got, m.angles)
 
 
 def test_degeneracies_fire_on_the_right_scenarios(rng):
@@ -330,6 +574,14 @@ def test_report_covers_both_mounts(rng):
         assert "screw congruence" in text
         assert ("gripper_T_cam" if mount == "eye_in_hand" else "gripper_T_target") in text
     assert "none of the cheap checks fired" in dg.report(_session(rng, "orbit").poses)
+
+
+def test_observability_survives_ordinary_python(rng):
+    m = _motions(rng, "orbit")
+    a, b = dg.observability(m), dg.observability(m)
+    assert a == a and a != b
+    assert len({a, b}) == 2
+    assert np.array_equal(a.singular_values, b.singular_values)
 
 
 def test_errors_say_what_to_do(rng):
@@ -464,6 +716,45 @@ def test_rotation_angle_threshold_fires_where_the_error_blows_up(capsys):
     assert min(row[3] for row in weak) > 2.0 * floor
     assert max(row[3] for row in strong) < 2.5 * floor
     _monotone_to_the_floor([row[3] for row in table], floor)
+
+
+def test_noisy_turntable_is_full_rank_and_still_wrong(capsys):
+    rng = np.random.default_rng(SEED)
+    rig = sim.make_rig(rng)
+    m = _session(rng, "turntable", noise=NOISE, rig=rig).poses.motions("all")
+    o = dg.observability(m)
+    _, trans = se3.pose_error(refine(m, rig.X, sigma=SIGMA, auto_weight=False).X, rig.X)
+
+    clean = dg.observability(_motions(np.random.default_rng(SEED), "turntable"))
+    conds, ratios, errs = [], [], []
+    for k in range(20):
+        r = np.random.default_rng(SEED + 1000 * k)
+        rig_k = sim.make_rig(r)
+        m_k = _session(r, "turntable", noise=NOISE, rig=rig_k).poses.motions("all")
+        o_k = dg.observability(m_k)
+        conds.append(o_k.condition)
+        ratios.append(o_k.singular_values[-1] / o_k.singular_values[0])
+        errs.append(se3.pose_error(refine(m_k, rig_k.X, sigma=SIGMA, auto_weight=False).X,
+                                   rig_k.X)[1])
+
+    with capsys.disabled():
+        print(f"\n  turntable, 12 shots, seed {SEED}")
+        print(f"    noise free: rank {clean.rank}, sv6/sv1 "
+              f"{clean.singular_values[-1] / clean.singular_values[0]:.3e}")
+        print(f"    0.05 deg / 0.5 mm: rank {o.rank}, cond {o.condition:.1f}, sv6/sv1 "
+              f"{o.singular_values[-1] / o.singular_values[0]:.3e}, refined from truth "
+              f"{trans:.4f} m off")
+        print(f"    20 fresh rigs: median cond {np.median(conds):.1f}, median sv6/sv1 "
+              f"{np.median(ratios):.3e}, median error {np.median(errs):.4f} m "
+              f"(best {min(errs):.4f}, worst {max(errs):.4f})")
+
+    assert clean.rank == 5
+    assert o.rank == 6, "noise fills in the rank deficiency, which is the whole point"
+    assert o.singular_values[-1] / o.singular_values[0] > 1e3 * dg.RANK_TOL
+    assert trans > 1.0, "and the answer is still metres wrong"
+    assert min(errs) > 0.1
+    assert o.condition > 300.0
+    assert "treat this as rank deficient rather than merely bad" in o.explain()
 
 
 def test_condition_number_predicts_the_error(capsys):

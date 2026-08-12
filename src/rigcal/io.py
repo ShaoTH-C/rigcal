@@ -538,7 +538,7 @@ def _render_json(value: Any, pad: str, where: str) -> str:
             for k, v in value.items()
         )
         return "{\n" + body + "\n" + pad + "}"
-    if isinstance(value, list):
+    if isinstance(value, (list, tuple)):
         if not value:
             return "[]"
         if all(type(v) in (int, float) for v in value):
@@ -637,6 +637,8 @@ def save_calibration(cal: Calibration, path: str | Path) -> None:
         doc["converged"] = bool(cal.converged)
     if cal.iterations is not None:
         doc["iterations"] = int(cal.iterations)
+    if cal.warnings:
+        doc["warnings"] = list(cal.warnings)
     if cal.info:
         doc["info"] = _jsonable(cal.info)
     _write_json(path, doc)
@@ -674,6 +676,7 @@ def load_calibration(path: str | Path) -> Calibration:
         ),
         converged=None if doc.get("converged") is None else bool(doc["converged"]),
         iterations=None if doc.get("iterations") is None else int(doc["iterations"]),
+        warnings=tuple(str(w) for w in doc.get("warnings") or ()),
         info=dict(doc.get("info") or {}),
     )
 

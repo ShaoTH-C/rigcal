@@ -580,6 +580,7 @@ def _calibration(mount: str = "eye_in_hand") -> Calibration:
         residuals=rng.normal(size=(14, 6)) * 1e-4,
         converged=True,
         iterations=7,
+        warnings=("only 2 distinct rotation axes; t_X is weakly observable",),
         info={"cost": 1.2345e-9, "sigma_trans_m": 0.0005},
     )
 
@@ -603,6 +604,26 @@ def test_calibration_round_trip_is_exact(tmp_path, mount):
     assert (back.converged, back.iterations) == (cal.converged, cal.iterations)
     assert back.info == cal.info
     assert back.names() == cal.names()
+    assert back.warnings == cal.warnings
+
+
+def test_saving_a_distrusted_calibration_does_not_make_it_trustworthy(tmp_path):
+    cal = Calibration(X=se3.identity(), mount="eye_in_hand", method="tsai").warn(
+        "the rotation axes span 1 direction; t_X is unobservable along it"
+    )
+    path = tmp_path / "rig.json"
+    io.save_calibration(cal, path)
+    back = io.load_calibration(path)
+
+    assert back.warnings == cal.warnings
+    assert not back.trustworthy
+
+
+def test_a_calibration_with_nothing_wrong_carries_no_warnings_key(tmp_path):
+    path = tmp_path / "rig.json"
+    io.save_calibration(Calibration(X=se3.identity(), mount="eye_in_hand", method="tsai"), path)
+    assert "warnings" not in json.loads(path.read_text(encoding="utf-8"))
+    assert io.load_calibration(path).trustworthy
 
 
 def test_calibration_round_trip_with_only_x(tmp_path):
