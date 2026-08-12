@@ -41,7 +41,11 @@ __all__ = [
     "transform_points",
 ]
 
+# the errors of the series and the closed form cross here, smaller is worse
 _TAYLOR = 0.1
+
+# c2 and c3 in _Q cancel harder, their curves cross at 0.21 and 0.27
+_TAYLOR_Q = 0.25
 
 _TINY = 1e-12
 
@@ -191,10 +195,11 @@ def log_se3(T: np.ndarray) -> np.ndarray:
 
 
 def _Q(xi: np.ndarray) -> np.ndarray:
+    # Barfoot eq 7.86
     rho, phi = xi[..., :3], xi[..., 3:]
     theta = np.linalg.norm(phi, axis=-1)
     t2 = theta * theta
-    small = theta < _TAYLOR
+    small = theta < _TAYLOR_Q
     safe = np.where(small, 1.0, theta)
     sin, cos = np.sin(safe), np.cos(safe)
     t4 = safe**4
@@ -354,12 +359,40 @@ def assert_se3(T: np.ndarray, tol: float = 1e-6, name: str = "T") -> np.ndarray:
     if not np.all(ok):
         bad = np.argwhere(~np.atleast_1d(ok))
         where = tuple(int(i) for i in bad[0])
+        first = T if T.ndim == 2 else T[where]
+        at = "" if T.ndim == 2 else f" (first at index {where})"
         raise ValueError(
-            f"{name}: {len(bad)} of {np.size(ok)} entries are not valid rigid transforms "
-            f"(first at index {where}). Use project_so3() if the rotation is only "
-            f"slightly off orthonormal."
+            f"{name}: {len(bad)} of {np.size(ok)} entries are not valid rigid transforms"
+            f"{at}. {_why_not_se3(first, tol)}"
         )
     return T
+
+
+def _why_not_se3(T: np.ndarray, tol: float) -> str:
+    if not np.all(np.isfinite(T)):
+        return (
+            "It contains non-finite values, so there is nothing to repair: drop the shot, or "
+            "find out why the detector returned NaN for it."
+        )
+    R = T[:3, :3]
+    if not np.allclose(T[3, :], [0.0, 0.0, 0.0, 1.0], atol=tol):
+        return (
+            f"Its bottom row is {np.round(T[3, :], 6).tolist()} rather than [0, 0, 0, 1], which "
+            "usually means the matrix is transposed or is a projection rather than a pose."
+        )
+    det = float(np.linalg.det(R))
+    if det < 0:
+        return (
+            f"Its rotation has determinant {det:+.6f}. A negative determinant is a reflection, "
+            "not a rounding error: the frame is left handed, or two of its axes are swapped. "
+            "project_so3() will NOT fix this, it will silently pick the nearest rotation."
+        )
+    off = float(np.max(np.abs(R.T @ R - np.eye(3))))
+    return (
+        f"Its rotation is off orthonormal by {off:.2e} (determinant {det:+.6f}). If that is "
+        "rounding from a file with few decimals, rigcal.se3.project_so3() repairs it; if it is "
+        "1e-2 or larger, something upstream is wrong."
+    )
 
 
 def quat_to_rot(q: np.ndarray, scalar_first: bool = False) -> np.ndarray:

@@ -259,6 +259,25 @@ def test_quat_to_rot_normalises_input(rng):
     assert np.all(se3.is_se3(se3.from_Rt(R, np.zeros(3))))
 
 
+@pytest.mark.parametrize("theta", [0.02, 0.08, 0.1, 0.15, 0.2, 0.25, 0.3, 0.5, 1.0, 3.0])
+def test_se3_jacobian_holds_across_both_series_thresholds(rng, theta):
+    def ad(xi):
+        out = np.zeros((6, 6))
+        out[:3, :3] = se3.hat(xi[3:])
+        out[3:, 3:] = se3.hat(xi[3:])
+        out[:3, 3:] = se3.hat(xi[:3])
+        return out
+
+    for _ in range(8):
+        axis = rng.normal(size=3)
+        axis /= np.linalg.norm(axis)
+        xi = np.concatenate([rng.normal(size=3), axis * theta])
+        M = np.zeros((12, 12))
+        M[:6, :6] = ad(xi)
+        M[:6, 6:] = np.eye(6)
+        assert np.allclose(se3.left_jacobian(xi), expm(M)[:6, 6:], atol=5e-14)
+
+
 def test_is_se3_accepts_and_rejects(rng):
     T = se3.random_transform(rng, 10)
     assert np.all(se3.is_se3(T))
@@ -280,6 +299,32 @@ def test_assert_se3_message_points_at_the_offender(rng):
         se3.assert_se3(T, name="poses")
     with pytest.raises(ValueError, match="expected"):
         se3.assert_se3(np.zeros((3, 3)))
+
+
+def test_assert_se3_names_the_cause_and_gives_advice_that_fits_it(rng):
+    T = se3.random_transform(rng)
+
+    nan = T.copy()
+    nan[0, 3] = np.nan
+    with pytest.raises(ValueError, match="non-finite"):
+        se3.assert_se3(nan)
+
+    reflected = T.copy()
+    reflected[:3, 0] *= -1
+    with pytest.raises(ValueError, match="reflection") as exc:
+        se3.assert_se3(reflected)
+    assert "project_so3() will NOT fix this" in str(exc.value)
+
+    rounded = T.copy()
+    rounded[:3, :3] += 1e-4
+    with pytest.raises(ValueError, match="off orthonormal") as exc:
+        se3.assert_se3(rounded)
+    assert "project_so3() repairs it" in str(exc.value)
+
+    projective = T.copy()
+    projective[3, 0] = 0.5
+    with pytest.raises(ValueError, match="bottom row"):
+        se3.assert_se3(projective)
 
 
 def test_project_so3_recovers_a_perturbed_rotation(rng):
@@ -312,6 +357,32 @@ def test_pose_error_recovers_a_known_perturbation(rng):
     rot, trans = se3.pose_error(T2, T)
     assert np.allclose(rot, ang, atol=1e-12)
     assert np.allclose(trans, 0.01, atol=1e-12)
+
+
+def test_mean_satisfies_the_karcher_condition(rng):
+    centre = se3.random_transform(rng, t_scale=0.4)
+    cluster = centre @ se3.exp_se3(
+        rng.normal(size=(40, 6)) * np.array([0.05, 0.05, 0.05, 0.08, 0.08, 0.08])
+    )
+
+    M = se3.mean(cluster)
+    assert np.abs(np.mean(se3.log_se3(se3.inverse(M) @ cluster), axis=0)).max() < 1e-13
+    se3.assert_se3(M, name="mean")
+
+    naive = cluster.mean(axis=0)
+    assert not np.allclose(naive, M, atol=1e-6)
+    assert not np.all(se3.is_se3(naive)), "the arithmetic mean is not a rigid transform"
+    projected = se3.from_Rt(se3.project_so3(naive[:3, :3]), naive[:3, 3])
+    assert se3.pose_error(projected, M)[0] > 1e-9
+
+    G = se3.random_transform(rng, t_scale=0.3)
+    assert np.allclose(se3.mean(G @ cluster), G @ M, atol=1e-12)
+    assert np.allclose(se3.mean(cluster @ G), M @ G, atol=1e-12)
+    assert np.allclose(se3.mean(cluster[rng.permutation(len(cluster))]), M, atol=1e-12)
+
+    one = se3.random_transform(rng)
+    assert np.array_equal(se3.mean(one), one)
+    assert np.allclose(se3.mean(one[None]), one, atol=1e-14)
 
 
 def test_random_rotation_is_uniform(rng):

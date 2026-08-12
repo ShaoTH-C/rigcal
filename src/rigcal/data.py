@@ -27,9 +27,14 @@ def _as_stack(x: np.ndarray, name: str) -> np.ndarray:
 
 @dataclass(frozen=True)
 class PoseSet:
+    """A[i] X = Z B[i], where B is cam_T_target, inverted for eye_in_hand
+
+    cam_T_target is what OpenCV calls target2cam. Lengths in metres
+    """
+
     base_T_gripper: np.ndarray
     cam_T_target: np.ndarray
-    mount: Mount = "eye_in_hand"
+    mount: Mount | None = None
     timestamps: np.ndarray | None = None
     labels: tuple[str, ...] | None = None
 
@@ -43,6 +48,14 @@ class PoseSet:
             )
         if len(a) < 2:
             raise ValueError("a pose set needs at least 2 shots to constrain anything")
+        if self.mount is None:
+            raise ValueError(
+                "PoseSet needs mount=. eye_in_hand is a camera bolted to the gripper with the "
+                "target fixed in the workcell; eye_to_hand is a camera fixed in the workcell "
+                "with the target carried by the gripper. They solve for different physical "
+                "transforms, so there is no safe default - the wrong one returns a confident "
+                "answer to the other question and nothing downstream can tell."
+            )
         if self.mount not in MOUNTS:
             raise ValueError(f"mount must be one of {MOUNTS}, got {self.mount!r}")
         object.__setattr__(self, "base_T_gripper", a)

@@ -126,7 +126,8 @@ class Calibration:
             tr, rot = s
             lines.append(
                 f"  1-sigma   {tr[0]:.3f} {tr[1]:.3f} {tr[2]:.3f} mm"
-                f"   {rot[0]:.4f} {rot[1]:.4f} {rot[2]:.4f} deg   (camera axes)"
+                f"   {rot[0]:.4f} {rot[1]:.4f} {rot[2]:.4f} deg"
+                f"   ({x_name.split('_T_')[-1]} axes)"
             )
         if self.inliers is not None:
             n = int(np.count_nonzero(self.inliers))
