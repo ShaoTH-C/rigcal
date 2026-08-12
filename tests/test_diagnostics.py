@@ -8,7 +8,7 @@ import pytest
 
 from rigcal import diagnostics as dg
 from rigcal import se3, sim
-from rigcal.data import MotionSet
+from rigcal.data import MotionSet, PoseSet
 from rigcal.solvers.mle import jacobian_axxb, refine, residual_axxb
 from rigcal.uncertainty import SensorNoise
 
@@ -378,6 +378,228 @@ def test_screw_congruence_separates_flipped_shots(rng, capsys):
               f"{np.median(c[touched, 1]) * 1e3:.4f} mm")
     assert np.median(c[touched, 0]) > 10.0 * c[~touched, 0].max()
     assert np.median(c[touched, 1]) > 10.0 * c[~touched, 1].max()
+
+
+def _flip_one(poses, k):
+    C = poses.cam_T_target.copy()
+    C[k] = sim._flip_ambiguity(C[k : k + 1])[0]
+    return PoseSet(poses.base_T_gripper, C, mount=poses.mount, labels=poses.labels)
+
+
+def _swap_pair(poses, a, b):
+    C = poses.cam_T_target.copy()
+    C[[a, b]] = C[[b, a]]
+    return PoseSet(poses.base_T_gripper, C, mount=poses.mount, labels=poses.labels)
+
+
+def _drop_frame(poses, k):
+    A = np.delete(poses.base_T_gripper, k, axis=0)
+    C = np.delete(poses.cam_T_target, len(poses) - 1, axis=0)
+    return PoseSet(A, C, mount=poses.mount)
+
+
+def test_congruence_expectation_predicts_the_measured_spread(capsys):
+    rig = sim.make_rig(np.random.default_rng(SEED))
+    views = sim.orbit_views(np.random.default_rng(SEED + 1), 8)
+    sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5, robot_rot_deg=0.02,
+                         robot_trans_mm=0.1)
+    noise = sim.NoiseModel(cam_rot_deg=0.05, cam_trans_mm=0.5, robot_rot_deg=0.02,
+                           robot_trans_mm=0.1)
+
+    predicted = dg.congruence_expectation(
+        sim.poses_from_views(rig, views).motions("all"), sensor
+    )
+    draws = np.stack(
+        [
+            dg.screw_congruence(
+                sim.session(
+                    np.random.default_rng(9000 + k), views=views, rig=rig, noise=noise
+                ).poses.motions("all")
+            )[:, 0]
+            for k in range(1500)
+        ]
+    )
+    sampled = np.sqrt(np.mean(draws**2, axis=0))
+    ratio = sampled / predicted
+
+    with capsys.disabled():
+        print(f"\n  {len(predicted)} motions, 1500 draws, 0.05 deg / 0.5 mm + robot 0.02 / 0.1")
+        print(f"    per-motion sampled/predicted: min {ratio.min():.4f}  "
+              f"median {np.median(ratio):.4f}  max {ratio.max():.4f}")
+        print(f"    rms sampled {np.degrees(_rms(sampled)):.5f} deg   "
+              f"predicted {np.degrees(_rms(predicted)):.5f} deg")
+
+    assert np.all(np.abs(ratio - 1.0) < 0.08), "first order has to hold motion by motion"
+    assert _rms(sampled) / _rms(predicted) == pytest.approx(1.0, abs=0.03)
+
+    cam_only = dg.congruence_expectation(
+        sim.poses_from_views(rig, views).motions("all"),
+        SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5),
+    )
+    assert np.all(cam_only < predicted)
+    assert _rms(predicted) / _rms(cam_only) > 1.05
+
+
+def test_congruence_gate_separates_broken_sessions(capsys):
+    rotating, gantry = [], []
+    for views in ("orbit", "trajectory", "tremble", "translation_only"):
+        for cam_rot, cam_trans in ((0.01, 0.1), (0.05, 0.5), (1.0, 10.0)):
+            sensor = SensorNoise(cam_rot_deg=cam_rot, cam_trans_mm=cam_trans)
+            for n in (4, 8, 14):
+                for seed in range(15):
+                    s = sim.session(
+                        np.random.default_rng(seed),
+                        n=n,
+                        views=views,
+                        noise=sim.NoiseModel(cam_rot, cam_trans),
+                    )
+                    ratio = dg.congruence_ratio(s.poses.motions("all"), sensor)
+                    (gantry if views == "translation_only" else rotating).append(ratio)
+    rotating, gantry = np.array(rotating), np.array(gantry)
+
+    sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
+    alt = {}
+    for name, corrupt in (
+        ("one flipped shot", lambda p: _flip_one(p, 4)),
+        ("two shots swapped", lambda p: _swap_pair(p, 2, 9)),
+        ("one dropped frame", lambda p: _drop_frame(p, 5)),
+    ):
+        vals = []
+        for views in ("orbit", "trajectory"):
+            for seed in range(20):
+                s = sim.session(
+                    np.random.default_rng(seed),
+                    n=14,
+                    views=views,
+                    noise=sim.NoiseModel(0.05, 0.5),
+                )
+                vals.append(dg.congruence_ratio(corrupt(s.poses).motions("all"), sensor))
+        alt[name] = np.array(vals)
+
+    weakest = min(v.min() for v in alt.values())
+    with capsys.disabled():
+        print(f"\n  congruence ratio, threshold {dg.CONGRUENCE_RATIO}")
+        print(f"    null rotating  {rotating.size:5d} sessions  median "
+              f"{np.median(rotating):.3f}  max {rotating.max():.3f}")
+        print(f"    null gantry    {gantry.size:5d} sessions  median "
+              f"{np.median(gantry):.3f}  max {gantry.max():.3f}   (chi-3 norm, not a difference)")
+        for name, v in alt.items():
+            print(f"    {name:<20} median {np.median(v):9.2f}  min {v.min():9.2f}")
+        print(f"    separation: worst clean {max(rotating.max(), gantry.max()):.3f} against "
+              f"weakest broken {weakest:.2f}, a factor of "
+              f"{weakest / max(rotating.max(), gantry.max()):.1f}")
+
+    assert rotating.max() < dg.CONGRUENCE_RATIO, "a clean session must never fire"
+    assert gantry.max() < dg.CONGRUENCE_RATIO
+    assert np.median(rotating) == pytest.approx(1.0, abs=0.15), "the prediction has the right scale"
+    assert np.median(gantry) == pytest.approx(np.sqrt(3.0), abs=0.35)
+
+    for name, v in alt.items():
+        assert v.min() > 2.5 * dg.CONGRUENCE_RATIO, f"{name} has to clear the gate with margin"
+    assert weakest / max(rotating.max(), gantry.max()) > 4.0
+
+
+def test_the_gate_is_blind_to_a_swap_on_a_rig_that_does_not_rotate(capsys):
+    sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
+    rows = {}
+    for name, corrupt in (
+        ("clean", lambda p: p),
+        ("one flipped shot", lambda p: _flip_one(p, 3)),
+        ("two shots swapped", lambda p: _swap_pair(p, 2, 9)),
+        ("one dropped frame", lambda p: _drop_frame(p, 5)),
+    ):
+        vals = []
+        for seed in range(20):
+            s = sim.session(
+                np.random.default_rng(seed),
+                n=14,
+                views="translation_only",
+                noise=sim.NoiseModel(0.05, 0.5),
+            )
+            vals.append(dg.congruence_ratio(corrupt(s.poses).motions("all"), sensor))
+        rows[name] = np.array(vals)
+
+    with capsys.disabled():
+        print("\n  gantry, 14 shots, 0.05 deg / 0.5 mm")
+        for name, v in rows.items():
+            caught = float(np.mean(v > dg.CONGRUENCE_RATIO))
+            print(f"    {name:<20} median {np.median(v):9.2f}  caught {caught:.2f}")
+
+    assert np.all(rows["one flipped shot"] > dg.CONGRUENCE_RATIO)
+    assert np.all(rows["two shots swapped"] < dg.CONGRUENCE_RATIO)
+    assert np.all(rows["one dropped frame"] < dg.CONGRUENCE_RATIO)
+    for name in ("two shots swapped", "one dropped frame"):
+        assert np.median(rows[name]) == pytest.approx(np.median(rows["clean"]), rel=0.15)
+
+
+def test_the_gate_is_what_check_was_missing(capsys):
+    s = sim.session(np.random.default_rng(SEED), n=14, views="orbit", noise=NOISE)
+    broken = _flip_one(s.poses, 4)
+    sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
+
+    clean_rms = _rms(dg.screw_congruence(s.poses.motions("all"))[:, 0])
+    broken_rms = _rms(dg.screw_congruence(broken.motions("all"))[:, 0])
+    with capsys.disabled():
+        print(f"\n  angle rms  clean {np.degrees(clean_rms):.4f} deg  ->  broken "
+              f"{np.degrees(broken_rms):.4f} deg, {broken_rms / clean_rms:.0f}x")
+
+    assert broken_rms / clean_rms > 20.0
+
+    assert not [d for d in dg.degeneracies(s.poses.motions("all"), sensor)]
+    flags = dg.degeneracies(broken.motions("all"), sensor)
+    assert flags[0].name == "screw_incongruent"
+    assert flags[0].severity == "severe"
+    assert "shot004" in flags[0].detail
+
+    text = dg.report(broken, noise=sensor)
+    assert "screw_incongruent" in text
+    assert "none of the cheap checks fired" not in text
+    assert "NOT consistent with that noise" in text
+
+
+def test_the_gate_reads_the_noise_you_state_and_not_the_noise_you_have(capsys):
+    rows = []
+    for k in (1.0, 2.0, 3.0, 5.0):
+        vals = []
+        for seed in range(20):
+            s = sim.session(
+                np.random.default_rng(1000 + seed),
+                n=14,
+                views="orbit",
+                noise=sim.NoiseModel(0.05 * k, 0.5 * k),
+            )
+            vals.append(
+                dg.congruence_ratio(
+                    s.poses.motions("all"), SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
+                )
+            )
+        v = np.array(vals)
+        rows.append((k, float(np.median(v)), float(np.mean(v > dg.CONGRUENCE_RATIO))))
+    with capsys.disabled():
+        print("\n  camera k times worse than the SensorNoise passed, clean data")
+        for k, med, fires in rows:
+            print(f"    {k:4.1f}x  median ratio {med:6.3f}   fires on {fires:.2f} of sessions")
+
+    assert rows[0][2] == 0.0
+    assert rows[2][2] == 0.0, "a rig 3x worse than stated still has to pass"
+    assert rows[-1][2] > 0.5, "5x worse is indistinguishable from broken, and should be"
+    assert rows[-1][1] / rows[0][1] == pytest.approx(5.0, rel=0.1)
+
+    s = sim.session(np.random.default_rng(1000), n=14, views="orbit",
+                    noise=sim.NoiseModel(0.2, 2.0))
+    honest = dg.congruence_ratio(
+        s.poses.motions("all"), SensorNoise(cam_rot_deg=0.2, cam_trans_mm=2.0)
+    )
+    assert honest < dg.CONGRUENCE_RATIO
+
+
+def test_congruence_expectation_refuses_motions_it_cannot_scale(rng):
+    m = _motions(rng, "orbit")
+    orphan = MotionSet(A=m.A, B=m.B, pairs=m.pairs)
+    assert orphan.source is None
+    with pytest.raises(ValueError, match="source=None"):
+        dg.congruence_expectation(orphan)
+    assert "screw_incongruent" not in {d.name for d in dg.degeneracies(orphan)}
 
 
 def test_pitch_is_noise_when_the_motions_do_not_turn(capsys):

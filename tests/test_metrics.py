@@ -491,6 +491,7 @@ def test_holdout_refuses_a_fit_that_answers_for_the_other_mount(rng):
 
 
 def test_held_out_error_exceeds_the_in_sample_residual():
+    # tolerances here and in the next two are five sigma over ten root seeds
     root = np.random.default_rng(SEED)
     rot_gaps, trans_gaps = [], []
     held_rot, held_trans, train_rot, train_trans = [], [], [], []
@@ -506,17 +507,21 @@ def test_held_out_error_exceeds_the_in_sample_residual():
         train_rot.append(np.degrees(h.train_rot_rms))
         train_trans.append(h.train_trans_rms * 1e3)
 
-    assert min(rot_gaps) > 1.0
+    assert min(rot_gaps) > 1.0, "40 of 40 sessions, or it is not a property of the procedure"
     assert min(trans_gaps) > 1.0
-    assert np.mean(rot_gaps) == pytest.approx(1.31834, abs=1e-3)
-    assert np.mean(trans_gaps) == pytest.approx(1.30791, abs=1e-3)
-    assert (min(rot_gaps), max(rot_gaps)) == pytest.approx((1.18038, 1.46484), abs=1e-3)
-    assert (min(trans_gaps), max(trans_gaps)) == pytest.approx((1.15979, 1.52052), abs=1e-3)
 
-    assert np.mean(train_rot) == pytest.approx(0.076533, rel=1e-4)
-    assert np.mean(train_trans) == pytest.approx(0.795786, rel=1e-4)
-    assert np.mean(held_rot) == pytest.approx(0.101051, rel=1e-4)
-    assert np.mean(held_trans) == pytest.approx(1.041499, rel=1e-4)
+    assert np.mean(rot_gaps) == pytest.approx(1.311, abs=0.03)
+    assert np.mean(trans_gaps) == pytest.approx(1.318, abs=0.10)
+
+    assert 1.0 < min(rot_gaps) < 1.25
+    assert 1.35 < max(rot_gaps) < 2.2
+    assert 1.0 < min(trans_gaps) < 1.25
+    assert 1.35 < max(trans_gaps) < 2.2
+
+    assert np.mean(train_rot) == pytest.approx(0.0763, rel=0.10)
+    assert np.mean(train_trans) == pytest.approx(0.7939, rel=0.10)
+    assert np.mean(held_rot) == pytest.approx(0.1001, rel=0.10)
+    assert np.mean(held_trans) == pytest.approx(1.0460, rel=0.10)
 
     assert h.rot_rms == pytest.approx(float(np.sqrt(np.mean(h.rot_rad**2))), rel=1e-14)
     assert h.trans_rms == pytest.approx(float(np.sqrt(np.mean(h.trans_m**2))), rel=1e-14)
@@ -543,8 +548,8 @@ def test_the_headline_gap_does_not_need_a_fitter_seeded_from_the_truth():
 
     closed, seeded = np.array(closed), np.array(seeded)
     assert np.max(np.abs(closed - seeded)) < 1e-6
-    assert np.mean(closed[:, 0]) == pytest.approx(1.30614, abs=1e-3)
-    assert np.mean(closed[:, 1]) == pytest.approx(1.27516, abs=1e-3)
+    assert np.mean(closed[:, 0]) == pytest.approx(1.303, abs=0.13)
+    assert np.mean(closed[:, 1]) == pytest.approx(1.307, abs=0.08)
 
 
 def test_the_gap_shrinks_as_shots_are_added():
@@ -558,8 +563,8 @@ def test_the_gap_shrinks_as_shots_are_added():
             rot.append(metrics.holdout(s.poses, _fitter(s.rig), n_splits=5).rot_gap)
         gaps[n] = float(np.mean(rot))
     assert gaps[40] < gaps[10]
-    assert gaps[10] == pytest.approx(1.30614, abs=1e-3)
-    assert gaps[40] == pytest.approx(1.07676, abs=1e-3)
+    assert gaps[10] == pytest.approx(1.303, abs=0.13)
+    assert gaps[40] == pytest.approx(1.061, abs=0.025)
 
 
 def test_ground_truth_error_recovers_a_known_offset(rng):

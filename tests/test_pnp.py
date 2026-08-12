@@ -6,7 +6,15 @@ from scipy.stats import chi2
 
 from rigcal import se3
 from rigcal.camera import Camera, checkerboard
-from rigcal.pnp import _jacobian, _residuals, solve_planar_pnp
+from rigcal.pnp import (
+    _homography,
+    _jacobian,
+    _mirror,
+    _plane_frame,
+    _pose_from_homography,
+    _residuals,
+    solve_planar_pnp,
+)
 
 SEED = 20260812
 SIGMA_PX = 0.3
@@ -135,6 +143,75 @@ def test_chained_jacobian_matches_finite_differences(camera, rng):
                 - _residuals(T0 @ se3.exp_se3(xi - d), BOARD, uv, camera)
             ) / (2.0 * h)
             assert np.allclose(num, J[:, k], rtol=1e-5, atol=1e-4)
+
+
+def test_homography_recovers_a_known_one_from_exact_correspondences(rng):
+    H = np.array([[1.7, 0.31, -0.22], [-0.44, 1.35, 0.18], [0.09, -0.13, 1.0]])
+    src = rng.uniform(-0.4, 0.4, size=(40, 2))
+    hom = np.concatenate([src, np.ones((len(src), 1))], axis=1) @ H.T
+    dst = hom[:, :2] / hom[:, 2:]
+
+    got = _homography(src, dst)
+    assert got.shape == (3, 3)
+    scale = H[2, 2] / got[2, 2]
+    assert np.max(np.abs(scale * got - H)) < 1e-12
+
+    assert np.max(np.abs(_homography(src, dst) - got)) == 0.0
+
+    # measured 5e-8 here against 4e-16 around the origin
+    far = src + np.array([500.0, -300.0])
+    hom2 = np.concatenate([far, np.ones((len(far), 1))], axis=1) @ H.T
+    shifted = _homography(far, hom2[:, :2] / hom2[:, 2:])
+    assert np.max(np.abs(shifted * (H[2, 2] / shifted[2, 2]) - H)) < 1e-6
+
+    with pytest.raises(ValueError, match="all points coincide"):
+        _homography(np.zeros((6, 2)), dst[:6])
+
+
+def test_pose_from_homography_recovers_a_known_pose():
+    R = se3.exp_so3(np.array([0.4, -0.3, 0.2]))
+    t = np.array([0.05, -0.02, 0.75])
+    H = np.stack([R[:, 0], R[:, 1], t], axis=1)
+
+    for s in (1.0, 4.7, -0.31):
+        got = _pose_from_homography(s * H)
+        rot, trans = se3.pose_error(got, se3.from_Rt(R, t))
+        assert rot < 1e-12, f"scale {s}"
+        assert trans < 1e-12, f"scale {s}"
+
+    assert se3.to_Rt(_pose_from_homography(-H))[1][2] > 0.0
+    assert np.linalg.det(se3.to_Rt(_pose_from_homography(H))[0]) == pytest.approx(1.0, abs=1e-12)
+
+
+def test_both_ambiguity_branches_exist_before_any_refinement(camera):
+    T = place(0.6, 40.0, 25.0)
+    uv = shoot(camera, T, BOARD)
+
+    target_T_plane, plane_xy = _plane_frame(BOARD)
+    plane_T_target = se3.inverse(target_T_plane)
+    H = _homography(plane_xy, camera.normalize(uv))
+    first = _pose_from_homography(H)
+    second = _mirror(first)
+
+    branch_a = first @ plane_T_target
+    branch_b = second @ plane_T_target
+    se3.assert_se3(branch_a, name="first branch")
+    se3.assert_se3(branch_b, name="mirrored branch")
+
+    rot, trans = se3.pose_error(branch_a, T)
+    assert rot < 1e-9 and trans < 1e-9
+
+    rot, trans = se3.pose_error(branch_b, branch_a)
+    print(f"\nbefore refinement: the two branches differ by {np.degrees(rot):.1f} deg "
+          f"and {trans * 1e3:.4f} mm")
+    assert rot > np.radians(30.0)
+    assert trans < 1e-12
+
+    res = solve_planar_pnp(BOARD, uv, camera, SIGMA_PX)
+    assert res.alternate is not None
+    assert se3.pose_error(res.best.cam_T_target, T)[0] < 1e-9
+    assert se3.pose_error(res.alternate.cam_T_target, branch_b)[0] < np.radians(15.0)
+    assert res.alternate.reprojection_rms > res.best.reprojection_rms
 
 
 AMBIGUOUS = dict(spacing=0.02, distance=3.0, tilt_deg=10.0)

@@ -703,6 +703,7 @@ def _jsonable(obj: Any) -> Any:
 
 
 def to_opencv_handeye(poses: PoseSet) -> dict[str, np.ndarray]:
+    """For cv2.calibrateHandEye. Pass method by name or you get Tsai (opencv#27625)"""
     _check_poses(poses, "to_opencv_handeye")
     robot = (
         poses.base_T_gripper

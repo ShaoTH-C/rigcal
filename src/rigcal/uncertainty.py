@@ -28,6 +28,11 @@ DEG = np.pi / 180.0
 
 @dataclass(frozen=True)
 class SensorNoise:
+    """1-sigma of cam_T_target in the board frame and of base_T_gripper at the flange
+
+    cam_cov and robot_cov are (6, 6) right perturbations, [rho, phi] in m^2 and rad^2
+    """
+
     cam_rot_deg: float = 0.05
     cam_trans_mm: float = 0.5
     robot_rot_deg: float = 0.0
@@ -36,18 +41,21 @@ class SensorNoise:
     robot_cov: np.ndarray | None = None
 
     def camera(self) -> np.ndarray:
-        return self._cov(self.cam_cov, self.cam_trans_mm, self.cam_rot_deg)
+        return self._cov(self.cam_cov, self.cam_trans_mm, self.cam_rot_deg, "cam")
 
     def robot(self) -> np.ndarray:
-        return self._cov(self.robot_cov, self.robot_trans_mm, self.robot_rot_deg)
+        return self._cov(self.robot_cov, self.robot_trans_mm, self.robot_rot_deg, "robot")
 
     @staticmethod
-    def _cov(explicit, trans_mm: float, rot_deg: float) -> np.ndarray:
+    def _cov(explicit, trans_mm: float, rot_deg: float, which: str) -> np.ndarray:
         if explicit is not None:
-            C = np.asarray(explicit, dtype=float)
-            if C.shape != (6, 6):
-                raise ValueError(f"covariance must be (6, 6), got {C.shape}")
-            return C
+            return _check_cov(np.asarray(explicit, dtype=float), f"{which}_cov")
+        if not (trans_mm >= 0.0 and rot_deg >= 0.0):
+            raise ValueError(
+                f"{which}_trans_mm and {which}_rot_deg are standard deviations and cannot be "
+                f"negative; got {trans_mm} mm and {rot_deg} deg. A negative sigma squares to a "
+                "positive variance, so nothing downstream would notice."
+            )
         return np.diag(
             np.concatenate(
                 [np.full(3, (trans_mm * 1e-3) ** 2), np.full(3, (rot_deg * DEG) ** 2)]
@@ -56,6 +64,34 @@ class SensorNoise:
 
     def is_zero(self) -> bool:
         return not (np.any(self.camera()) or np.any(self.robot()))
+
+
+def _check_cov(C: np.ndarray, name: str) -> np.ndarray:
+    if C.shape != (6, 6):
+        raise ValueError(f"{name}: covariance must be (6, 6), got {C.shape}")
+    if not np.all(np.isfinite(C)):
+        raise ValueError(
+            f"{name}: {np.count_nonzero(~np.isfinite(C))} of 36 entries are not finite"
+        )
+    asym = float(np.max(np.abs(C - C.T)))
+    if asym > 1e-9 * max(float(np.max(np.abs(C))), 1e-300):
+        raise ValueError(
+            f"{name}: not symmetric, max |C - C^T| = {asym:.3e}. A covariance is symmetric by "
+            "definition; this is usually a Jacobian or a cross-covariance block that got here "
+            "by mistake."
+        )
+    w = np.linalg.eigvalsh(0.5 * (C + C.T))
+    if w[0] < -1e-9 * max(float(w[-1]), 1e-300):
+        blocks = {"rho (translation)": C[:3, :3], "phi (rotation)": C[3:, 3:]}
+        bad = [k for k, b in blocks.items() if np.linalg.eigvalsh(b)[0] < 0.0]
+        where = " and ".join(bad) if bad else "the coupling between the two blocks"
+        raise ValueError(
+            f"{name}: not positive semi-definite, smallest eigenvalue {w[0]:.3e} against "
+            f"largest {w[-1]:.3e}; the bad part is {where}. Expected [rho(3), phi(3)] ordering "
+            "in m^2 then rad^2 - a covariance built in the wrong order or in mixed units can "
+            "come out indefinite."
+        )
+    return C
 
 
 def shot_covariance(poses: PoseSet, noise: SensorNoise) -> tuple[np.ndarray, np.ndarray]:

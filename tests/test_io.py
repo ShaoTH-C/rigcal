@@ -138,6 +138,7 @@ def test_labels_with_commas_and_quotes_survive_csv(tmp_path):
     poses = PoseSet(
         poses.base_T_gripper,
         poses.cam_T_target,
+        mount=poses.mount,
         labels=['a,b', 'say "hi"', "plain"],
     )
     path = tmp_path / "poses.csv"
@@ -421,7 +422,13 @@ def test_a_non_finite_timestamp_is_refused_on_the_way_out(tmp_path, ext):
     poses = _poses()
     stamps = poses.timestamps.copy()
     stamps[2] = np.nan
-    bad = PoseSet(poses.base_T_gripper, poses.cam_T_target, timestamps=stamps, labels=poses.labels)
+    bad = PoseSet(
+        poses.base_T_gripper,
+        poses.cam_T_target,
+        mount=poses.mount,
+        timestamps=stamps,
+        labels=poses.labels,
+    )
     with pytest.raises(ValueError, match=r"timestamp is not finite .* row 2 \(img_002\.png\)"):
         io.save_poses(bad, tmp_path / f"poses{ext}")
 

@@ -7,12 +7,15 @@ import numpy as np
 
 from . import se3
 from .data import MotionSet, PoseSet
+from .uncertainty import SensorNoise, shot_covariance
 
 __all__ = [
     "Observability",
     "Degeneracy",
     "observability",
     "screw_congruence",
+    "congruence_expectation",
+    "congruence_ratio",
     "axis_spread",
     "rotation_angles",
     "screw_pitch",
@@ -25,6 +28,7 @@ __all__ = [
     "MIN_AXIS_SPREAD",
     "COND_WARN",
     "RANK_TOL",
+    "CONGRUENCE_RATIO",
 ]
 
 DEG = np.pi / 180.0
@@ -52,6 +56,9 @@ COND_WARN = 20.0
 
 RANK_TOL = 1e-9
 """Degenerate sets give 4e-16, the worst observable one 8e-4"""
+
+CONGRUENCE_RATIO = 4.0
+"""The worst of 6400 clean sessions gave 2.75, the weakest broken one 13.3"""
 
 
 def _axes_angles(T: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -85,6 +92,41 @@ def screw_congruence(motions: MotionSet) -> np.ndarray:
     ambiguous = (th_a > np.pi - NEAR_PI_RAD) | (th_b > np.pi - NEAR_PI_RAD)
     pitch = np.where(ambiguous, np.minimum(np.abs(d_a - d_b), np.abs(d_a + d_b)), np.abs(d_a - d_b))
     return np.stack([np.abs(th_a - th_b), pitch], axis=-1)
+
+
+def congruence_expectation(motions: MotionSet, noise: SensorNoise | None = None) -> np.ndarray:
+    poses = motions.source
+    if poses is None:
+        raise ValueError(
+            "congruence_expectation() needs the shots the motions came from, and this "
+            "MotionSet has source=None. Build it with poses.motions(), or compare the raw "
+            "screw_congruence() residual yourself."
+        )
+    Sa, Sb = shot_covariance(poses, SensorNoise() if noise is None else noise)
+    i, j = motions.pairs[:, 0], motions.pairs[:, 1]
+    n_a, _ = _axes_angles(motions.A)
+    n_b, _ = _axes_angles(motions.B)
+    var = _angle_variance(Sa[i], Sa[j], motions.A, n_a) + _angle_variance(
+        Sb[i], Sb[j], motions.B, n_b
+    )
+    return np.sqrt(var)
+
+
+def _angle_variance(
+    Si: np.ndarray, Sj: np.ndarray, motion: np.ndarray, axis: np.ndarray
+) -> np.ndarray:
+    # n^T Jr^-1(phi) = n^T, only noise along the axis counts
+    Ad = se3.adjoint(se3.inverse(motion))
+    C = Si + Ad @ Sj @ np.swapaxes(Ad, -1, -2)
+    return np.einsum("mi,mij,mj->m", axis, C[:, 3:, 3:], axis)
+
+
+def congruence_ratio(motions: MotionSet, noise: SensorNoise | None = None) -> float:
+    measured = _rms(screw_congruence(motions)[:, 0])
+    expected = _rms(congruence_expectation(motions, noise))
+    if expected <= 0.0:
+        return np.inf if measured > 0.0 else 0.0
+    return float(measured / expected)
 
 
 def axis_spread(motions: MotionSet) -> float:
@@ -360,7 +402,7 @@ class Degeneracy:
         return f"[{self.severity}] {self.name}: {self.detail}\n    -> {self.remedy}"
 
 
-def degeneracies(motions: MotionSet) -> tuple[Degeneracy, ...]:
+def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[Degeneracy, ...]:
     angles = rotation_angles(motions)
     spread = axis_spread(motions)
     small = angles < MIN_ANGLE_RAD
@@ -431,11 +473,38 @@ def degeneracies(motions: MotionSet) -> tuple[Degeneracy, ...]:
             )
         )
 
+    if motions.source is not None:
+        ratio = congruence_ratio(motions, noise)
+        if ratio > CONGRUENCE_RATIO:
+            found.insert(0, _incongruent(motions, ratio, noise))
+
     order = {"severe": 0, "warning": 1}
     return tuple(sorted(found, key=lambda d: order[d.severity]))
 
 
-def report(poses: PoseSet, pairing: str = "all") -> str:
+def _incongruent(motions: MotionSet, ratio: float, noise: SensorNoise | None) -> Degeneracy:
+    congruence = screw_congruence(motions)
+    worst = int(np.argmax(congruence[:, 0]))
+    poses = motions.source
+    i, j = motions.pairs[worst]
+    n = noise if noise is not None else SensorNoise()
+    return Degeneracy(
+        "screw_incongruent",
+        "severe",
+        f"the screw angles of the two pose streams disagree {ratio:.1f}x more than "
+        f"{n.cam_rot_deg:g} deg / {n.cam_trans_mm:g} mm of camera noise accounts for "
+        f"(rms {np.degrees(_rms(congruence[:, 0])):.4f} deg against an expected "
+        f"{np.degrees(_rms(congruence_expectation(motions, noise))):.4f}); worst is motion "
+        f"{worst}, shots {poses.label(i)} and {poses.label(j)}",
+        "A valid pair rotates through the same angle on both sides whatever X is, so this is "
+        "not a conditioning problem and no solver will fix it. Look for shots that are out of "
+        "order, a dropped frame that shifted one stream against the other, or a flipped planar "
+        "pose. If the data really is that noisy, say so with a matching SensorNoise and the "
+        "check goes quiet.",
+    )
+
+
+def report(poses: PoseSet, pairing: str = "all", noise: SensorNoise | None = None) -> str:
     if not isinstance(poses, PoseSet):
         raise TypeError(
             f"report() takes a PoseSet, got {type(poses).__name__}. For a MotionSet call "
@@ -446,6 +515,7 @@ def report(poses: PoseSet, pairing: str = "all") -> str:
     angles = np.degrees(rotation_angles(motions))
     congruence = screw_congruence(motions)
     obs = observability(motions)
+    expected = _rms(congruence_expectation(motions, noise))
 
     worst = int(np.argmax(congruence[:, 0]))
     i, j = motions.pairs[worst]
@@ -474,6 +544,8 @@ def report(poses: PoseSet, pairing: str = "all") -> str:
         f"axis spread         {axis_spread(motions):.3f}   (0 all parallel, 1 isotropic)",
         f"screw congruence    angle  rms {np.degrees(_rms(congruence[:, 0])):.4f} deg"
         f"   max {np.degrees(congruence[:, 0].max()):.4f} deg",
+        f"                    angle  expected rms {np.degrees(expected):.4f} deg"
+        f"   ({_ratio_text(_rms(congruence[:, 0]), expected)})",
         pitch_line,
         f"                    worst angle is motion {worst}, shots {poses.label(i)} and "
         f"{poses.label(j)}",
@@ -482,7 +554,7 @@ def report(poses: PoseSet, pairing: str = "all") -> str:
         "",
     ]
 
-    flags = degeneracies(motions)
+    flags = degeneracies(motions, noise)
     if not flags:
         lines.append("degeneracies        none of the cheap checks fired")
     else:
@@ -494,3 +566,11 @@ def report(poses: PoseSet, pairing: str = "all") -> str:
 
 def _rms(x: np.ndarray) -> float:
     return float(np.sqrt(np.mean(np.square(x))))
+
+
+def _ratio_text(measured: float, expected: float) -> str:
+    if expected <= 0.0:
+        return "no noise stated, so there is nothing to compare against"
+    ratio = measured / expected
+    verdict = "consistent" if ratio <= CONGRUENCE_RATIO else "NOT consistent with that noise"
+    return f"{ratio:.2f}x, {verdict}"
