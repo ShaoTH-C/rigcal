@@ -183,6 +183,28 @@ def _fit(poses):
     return mle.refine(poses, X, Z, sigma=SENSOR)
 
 
+@pytest.mark.parametrize(
+    ("fault", "expect"), [("clean", False), ("flip", True), ("swap", True), ("shift", True)]
+)
+def test_screw_congruence_catches_shots_that_do_not_correspond(fault, expect):
+    from rigcal.data import PoseSet
+
+    s = sim.session(np.random.default_rng(11), n=12, noise=NOISE)
+    A, C = s.poses.base_T_gripper.copy(), s.poses.cam_T_target.copy()
+    if fault == "flip":
+        C[4] = sim._flip_ambiguity(C[4:5])[0]
+    elif fault == "swap":
+        C[[3, 8]] = C[[8, 3]]
+    elif fault == "shift":
+        A = np.concatenate([A[1:], A[:1]])
+
+    motions = PoseSet(A, C, mount="eye_in_hand").motions("all")
+    ratio = diagnostics.congruence_ratio(motions)
+    fired = any(d.name == "screw_incongruent" for d in diagnostics.degeneracies(motions))
+    assert fired is expect, f"{fault}: ratio {ratio:.1f}"
+    assert (ratio > 50.0) if expect else (ratio < 5.0)
+
+
 def test_a_planar_flip_moves_the_rotation_and_not_the_translation():
     rng = np.random.default_rng(7)
     s = sim.session(
