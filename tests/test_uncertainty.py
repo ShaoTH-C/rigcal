@@ -243,5 +243,12 @@ def test_report_reads_sensibly():
     rep = U.validate(_trial("sensor", "pose"), RIG.X, n_runs=30, seed=1)
     text = str(rep)
     assert "NEES" in text and "1-sigma" in text and "mm" in text and "deg" in text
+    assert "95% interval" in text
     assert rep.n_runs == 30 and rep.dof == 6
     assert rep.sigma_analytic.shape == (6,)
+
+
+def test_report_states_the_significance_it_actually_used():
+    rep = U.validate(_trial("sensor", "pose"), RIG.X, n_runs=30, seed=1, alpha=0.01)
+    assert "99% interval" in str(rep)
+    assert rep.bounds == U.nees_bounds(30, 6, 0.01)

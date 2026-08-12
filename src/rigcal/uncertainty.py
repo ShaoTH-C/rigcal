@@ -179,6 +179,8 @@ class NeesReport:
     sigma_empirical: np.ndarray
     shape_error: float
 
+    alpha: float = 0.05
+
     @property
     def consistent(self) -> bool:
         return self.bounds[0] <= self.mean_nees <= self.bounds[1]
@@ -194,7 +196,7 @@ class NeesReport:
         t_e, r_e = self.sigma_empirical[:3] * 1e3, self.sigma_empirical[3:] / DEG
         return (
             f"NEES {self.mean_nees:.3f} over {self.n_runs} runs, "
-            f"{int(100 * (1 - 0.05))}% interval [{lo:.3f}, {hi:.3f}] -> {self.verdict()}\n"
+            f"{100 * (1 - self.alpha):g}% interval [{lo:.3f}, {hi:.3f}] -> {self.verdict()}\n"
             f"  analytic  1-sigma  {t_a[0]:.3f} {t_a[1]:.3f} {t_a[2]:.3f} mm"
             f"   {r_a[0]:.4f} {r_a[1]:.4f} {r_a[2]:.4f} deg\n"
             f"  empirical 1-sigma  {t_e[0]:.3f} {t_e[1]:.3f} {t_e[2]:.3f} mm"
@@ -231,4 +233,5 @@ def validate(
         sigma_analytic=np.sqrt(np.clip(np.diag(last), 0.0, None)),
         sigma_empirical=np.sqrt(np.clip(np.diag(emp), 0.0, None)),
         shape_error=float(np.linalg.norm(last - emp) / np.linalg.norm(emp)),
+        alpha=alpha,
     )
