@@ -29,6 +29,10 @@ def _text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _has(obj: object, attr: str) -> bool:
+    return hasattr(obj, attr) or attr in getattr(obj, "__annotations__", {})
+
+
 def _resolves(ref: str) -> bool:
     parts = ref.split(".")
     for split in range(len(parts), 0, -1):
@@ -37,9 +41,9 @@ def _resolves(ref: str) -> bool:
         except Exception:
             continue
         for attr in parts[split:]:
-            if not hasattr(obj, attr):
+            if not _has(obj, attr):
                 break
-            obj = getattr(obj, attr)
+            obj = getattr(obj, attr, object())
         else:
             return True
     return False
