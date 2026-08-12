@@ -1,3 +1,6 @@
+# T_a_b maps points in b to a. Twists are [rho, phi], translation first, GTSAM's Pose3 is the
+# other way round. Uncertainty is a right perturbation, T @ exp(xi)
+
 from __future__ import annotations
 
 import numpy as np
@@ -15,6 +18,10 @@ __all__ = [
     "inv_left_jacobian_so3",
     "left_jacobian",
     "inv_left_jacobian",
+    "right_jacobian",
+    "inv_right_jacobian",
+    "right_jacobian_so3",
+    "inv_right_jacobian_so3",
     "adjoint",
     "inverse",
     "compose",
@@ -22,6 +29,7 @@ __all__ = [
     "to_Rt",
     "identity",
     "rotation_angle",
+    "mean",
     "project_so3",
     "is_se3",
     "assert_se3",
@@ -237,6 +245,23 @@ def inv_left_jacobian(xi: np.ndarray) -> np.ndarray:
     return out
 
 
+def right_jacobian(xi: np.ndarray) -> np.ndarray:
+    """exp(xi + d) ~ exp(xi) exp(J d)"""
+    return left_jacobian(-np.asarray(xi, dtype=float))
+
+
+def inv_right_jacobian(xi: np.ndarray) -> np.ndarray:
+    return inv_left_jacobian(-np.asarray(xi, dtype=float))
+
+
+def right_jacobian_so3(phi: np.ndarray) -> np.ndarray:
+    return left_jacobian_so3(-np.asarray(phi, dtype=float))
+
+
+def inv_right_jacobian_so3(phi: np.ndarray) -> np.ndarray:
+    return inv_left_jacobian_so3(-np.asarray(phi, dtype=float))
+
+
 def adjoint(T: np.ndarray) -> np.ndarray:
     R, t = to_Rt(T)
     out = np.zeros(R.shape[:-2] + (6, 6), dtype=float)
@@ -416,6 +441,20 @@ def rot_to_quat(R: np.ndarray, scalar_first: bool = False) -> np.ndarray:
     q = q / np.linalg.norm(q, axis=-1, keepdims=True)
     q = np.where((q[..., :1] < 0.0), -q, q)
     return q if scalar_first else np.concatenate([q[..., 1:], q[..., :1]], axis=-1)
+
+
+def mean(T: np.ndarray, max_iter: int = 50, tol: float = 1e-14) -> np.ndarray:
+    """Karcher mean, sum_i log(M^-1 T_i) = 0"""
+    T = assert_se3(np.asarray(T, dtype=float), name="T")
+    if T.ndim == 2:
+        return T.copy()
+    M = T[0].copy()
+    for _ in range(max_iter):
+        step = np.mean(log_se3(inverse(M) @ T), axis=0)
+        M = M @ exp_se3(step)
+        if np.max(np.abs(step)) < tol:
+            break
+    return M
 
 
 def pose_error(T_est: np.ndarray, T_ref: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

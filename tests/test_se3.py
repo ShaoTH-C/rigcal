@@ -103,6 +103,40 @@ def test_left_jacobian_se3_matches_finite_difference(rng):
             assert np.allclose(num, J[:, k], atol=5e-6)
 
 
+def test_right_jacobian_matches_finite_difference(rng):
+    h = 1e-6
+    for _ in range(20):
+        xi = rng.normal(size=6) * 1.2
+        J = se3.right_jacobian(xi)
+        for k in range(6):
+            d = np.zeros(6)
+            d[k] = h
+            num = se3.log_se3(se3.inverse(se3.exp_se3(xi)) @ se3.exp_se3(xi + d)) / h
+            assert np.allclose(num, J[:, k], atol=5e-6)
+
+
+def test_so3_right_jacobian_is_the_left_transposed(rng):
+    phi = rng.normal(size=(50, 3)) * 1.2
+    assert np.allclose(
+        se3.right_jacobian_so3(phi), np.swapaxes(se3.left_jacobian_so3(phi), -1, -2)
+    )
+    xi = rng.normal(size=(50, 6)) * 1.2
+    assert not np.allclose(se3.right_jacobian(xi), np.swapaxes(se3.left_jacobian(xi), -1, -2))
+    assert np.allclose(
+        se3.inv_right_jacobian_so3(phi) @ se3.right_jacobian_so3(phi), np.eye(3), atol=1e-12
+    )
+    assert np.allclose(
+        se3.inv_right_jacobian(xi) @ se3.right_jacobian(xi), np.eye(6), atol=1e-11
+    )
+
+
+def test_left_jacobian_relates_to_right_by_the_adjoint(rng):
+    xi = rng.normal(size=(50, 6))
+    lhs = se3.left_jacobian(xi)
+    rhs = se3.adjoint(se3.exp_se3(xi)) @ se3.right_jacobian(xi)
+    assert np.allclose(lhs, rhs, atol=1e-11)
+
+
 def test_inv_left_jacobians_are_inverses(rng):
     phi = rng.normal(size=(200, 3)) * 1.2
     got = se3.left_jacobian_so3(phi) @ se3.inv_left_jacobian_so3(phi)
