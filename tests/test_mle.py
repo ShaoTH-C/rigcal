@@ -195,6 +195,35 @@ def test_degenerate_geometry_yields_no_covariance(rng):
     assert any("rank deficient" in w for w in cal.warnings)
 
 
+@pytest.mark.parametrize(
+    ("case", "expect_warning"),
+    [("clean", False), ("tight_sigma", True), ("flipped_shot", True), ("wrong_mount", True)],
+)
+def test_residuals_inconsistent_with_sigma_are_flagged(case, expect_warning):
+    rng = np.random.default_rng(5)
+    noise = sim.NoiseModel(cam_rot_deg=0.05, cam_trans_mm=0.5)
+    if case == "tight_sigma":
+        noise = sim.NoiseModel(cam_rot_deg=0.5, cam_trans_mm=5.0)
+    elif case == "flipped_shot":
+        noise = sim.NoiseModel(
+            cam_rot_deg=0.05, cam_trans_mm=0.5, outlier_rate=0.08, outlier_kind="flip"
+        )
+    s = sim.session(rng, n=20, noise=noise)
+    poses = s.poses
+    if case == "wrong_mount":
+        poses = type(poses)(poses.base_T_gripper, poses.cam_T_target, mount="eye_to_hand")
+
+    X, Z = (s.rig.X, s.rig.Z) if case != "wrong_mount" else (se3.identity(), se3.identity())
+    cal = mle.refine(poses, X, Z, sigma=U.SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5))
+    fired = any("larger than the sigma" in w for w in cal.warnings)
+    ratio = cal.info["chi2"] / cal.info["chi2_dof"]
+    assert fired is expect_warning, f"{case}: chi2/dof = {ratio:.1f}, warnings {cal.warnings}"
+    if expect_warning:
+        assert ratio > 10.0 and not cal.trustworthy
+    else:
+        assert ratio < 3.0 and cal.trustworthy
+
+
 def test_untransported_weights_are_flagged(rng):
     s = _noisy(rng, n=8, cam_rot_deg=0.05, cam_trans_mm=0.5)
     flat = mle.refine(s.poses, s.rig.X, s.rig.Z, auto_weight=False, sigma=(1e-3, 1e-3))

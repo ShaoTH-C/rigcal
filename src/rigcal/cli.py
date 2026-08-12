@@ -49,6 +49,17 @@ no hardware to hand?
 
 def _solve(args) -> tuple[str, int]:
     poses = _load(args.poses, args.mount)
+
+    obs = diagnostics.observability(poses.motions(args.pairing))
+    if obs.rank < 6:
+        return (
+            f"{obs}\n\nNot solving: {6 - obs.rank} of the 6 degrees of freedom are not "
+            "determined by these shots, so any answer would be part guess. Run "
+            f"'rigcal check {args.poses}' for the whole picture and "
+            f"'rigcal plan {args.poses}' for what to shoot next.",
+            WARNED,
+        )
+
     cal = solve(poses, method=args.method, pairing=args.pairing, sigma=_sensor_noise(args))
     if args.out is not None:
         io.save_calibration(cal, args.out)
@@ -194,6 +205,9 @@ def _methods(args) -> tuple[str, int]:
         "  mle         the default: a closed form for the initial guess, then Gauss-Newton on",
         "              the manifold with the sensor noise as the weight. The only one that",
         "              reports a covariance worth quoting.",
+        "",
+        "  msac        consensus over shots first, then mle on the survivors. Reach for it when",
+        "              a shot might be wrong rather than merely noisy.",
         "",
         "  AX = XB, from relative motions  (--pairing decides which shots get differenced)",
     ]

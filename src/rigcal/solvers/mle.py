@@ -3,6 +3,7 @@ from __future__ import annotations
 from typing import Literal
 
 import numpy as np
+from scipy.stats import chi2
 
 from .. import se3
 from ..data import MotionSet, PoseSet
@@ -180,11 +181,17 @@ def refine(
     H = np.einsum("nki,nkl,nlj->ij", J, W, J)
     cov = _safe_inverse(H)
 
+    marginal = np.linalg.inv(omega)
+    chi2_stat = float(np.einsum("ni,nij,nj->", r, omega, r))
+    residual_dof = max(6 * n - dof, 1)
     info = {
         "objective": float(obj),
         "final_lambda": float(lam),
-        "sigma_trans_m": float(np.sqrt(1.0 / omega[0, 0, 0])),
-        "sigma_rot_rad": float(np.sqrt(1.0 / omega[0, 3, 3])),
+        # diagonal of Sigma, 1 / diag(Omega) reads too tight
+        "sigma_trans_m": float(np.sqrt(np.mean(marginal[:, 0, 0]))),
+        "sigma_rot_rad": float(np.sqrt(np.mean(marginal[:, 3, 3]))),
+        "chi2": chi2_stat,
+        "chi2_dof": residual_dof,
         "robust_weights": w,
         "weighting": "sensor" if sensor is not None else ("strobl" if auto_weight else "fixed"),
     }
@@ -212,6 +219,14 @@ def refine(
         warn.append(
             "weights were passed through without being transported into the residual frame, so "
             "the covariance is optimistic. Pass a SensorNoise instead."
+        )
+    if not auto_weight and chi2_stat > chi2.ppf(0.999, residual_dof):
+        warn.append(
+            f"the residuals are {np.sqrt(chi2_stat / residual_dof):.1f}x larger than the sigma "
+            f"you passed can explain (chi2/dof = {chi2_stat / residual_dof:.1f}, one-in-a-"
+            "thousand cut). The fit converged, so this is not a solver failure: either the noise "
+            "model understates your sensors, or a shot is wrong. Check the mount flag first, then "
+            "the shot ordering, then run rigcal.solvers.robust.msac() to find the shot."
         )
 
     return Calibration(

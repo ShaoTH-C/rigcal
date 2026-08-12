@@ -373,9 +373,8 @@ def test_methods_lists_every_registered_solver(capsys):
     code, text, _ = _run(capsys, "methods")
 
     assert code == 0
-    assert "mle" in text
     for name in list_methods():
-        assert re.search(rf"^\s+{name}$", text, re.MULTILINE), f"{name} is not listed"
+        assert re.search(rf"^\s+{name}(\s|$)", text, re.MULTILINE), f"{name} is not listed"
 
 
 @pytest.mark.parametrize(
