@@ -43,6 +43,8 @@ class Rig:
 
 @dataclass(frozen=True)
 class NoiseModel:
+    """cam_* is along the board's axes, robot_* along the gripper's"""
+
     cam_rot_deg: float = 0.05
     cam_trans_mm: float = 0.5
     robot_rot_deg: float = 0.0
