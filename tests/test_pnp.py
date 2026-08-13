@@ -53,6 +53,41 @@ POSES = [
 ]
 
 
+@pytest.mark.parametrize(
+    ("board_shape", "distance", "tilt", "sigma_px", "safe"),
+    [
+        ((6, 9, 0.03), 2.0, 8.0, 0.3, True),
+        ((6, 9, 0.03), 2.0, 8.0, 1.0, False),
+        ((6, 9, 0.03), 3.0, 5.0, 1.0, False),
+        ((4, 5, 0.012), 1.0, 8.0, 0.3, False),
+    ],
+)
+def test_ambiguity_ratio_tracks_the_flip_rate_across_rigs(
+    camera, board_shape, distance, tilt, sigma_px, safe
+):
+    board = checkerboard(*board_shape)
+    T = place(distance, tilt)
+    uv = shoot(camera, T, board)
+    rng = np.random.default_rng(3)
+
+    wrong, ratios = 0, []
+    for _ in range(120):
+        noisy = uv + rng.normal(scale=sigma_px, size=uv.shape)
+        r = solve_planar_pnp(board, noisy, camera, sigma_px=sigma_px)
+        ratios.append(r.ambiguity_ratio)
+        wrong += np.degrees(se3.pose_error(r.best.cam_T_target, T)[0]) > 5.0
+    rate = wrong / 120
+    finite = [x for x in ratios if np.isfinite(x)]
+    ratio = float(np.median(finite)) if finite else np.inf
+
+    if safe:
+        assert rate == 0.0, f"expected no flips, saw {rate:.1%} at ratio {ratio:.2f}"
+        assert ratio > 1.15
+    else:
+        assert rate > 0.05, f"expected flips, saw none at ratio {ratio:.2f}"
+        assert ratio < 1.10, f"a {rate:.0%} flip rate should report a ratio near 1, got {ratio:.2f}"
+
+
 @pytest.mark.parametrize("T", POSES, ids=lambda T: f"z{T[2, 3]:.2f}")
 def test_zero_noise_recovers_the_pose(camera, T):
     res = solve_planar_pnp(BOARD, shoot(camera, T, BOARD), camera, SIGMA_PX)
