@@ -396,10 +396,7 @@ def test_dornaika_needs_its_quaternion_signs_recovered():
           f"signs left alone fails {naive_failures}/{trials} "
           f"(every failure by {min(naive_angles):.1f}-{max(naive_angles):.1f} deg), "
           f"signs recovered worst error {fixed_worst:.2e}")
-    assert naive_failures >= 0.75 * trials, (
-        f"the naive path failed only {naive_failures}/{trials}; the module docstring quotes "
-        "this rate, so the floor is set near the measurement rather than at a quarter"
-    )
+    assert naive_failures >= 0.75 * trials
     assert min(naive_angles) > 179.0, (
         f"the naive failure is a sign flip, so it should be 180 deg every time, not "
         f"{min(naive_angles):.1f}"
@@ -549,8 +546,8 @@ def test_li_is_bounded_by_the_size_of_the_numbers_it_is_given():
         "li's estimate settles long before 1e6, so nothing between 1e6 and 1e8 should move; "
         "what moves after it is arithmetic, not estimation"
     )
-    assert table[1e9]["li"][1] > 1.0, "the 1e9 breakdown the docstring quotes has moved"
-    assert table[1e10]["li"][0] > 90.0, "the 1e10 collapse the docstring quotes has moved"
+    assert table[1e9]["li"][1] > 1.0, "li should have broken down at 1e9"
+    assert table[1e10]["li"][0] > 90.0, "li should be useless at 1e10"
 
 
 def test_shah_and_dornaika_agree_to_far_more_digits_than_the_noise():

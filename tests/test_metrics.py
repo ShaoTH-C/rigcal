@@ -313,7 +313,7 @@ def test_eC_is_the_rotation_residual_plus_the_translation_residual(rng):
     assert metrics.eC(poses, cal) == pytest.approx(len(poses) * expect, rel=1e-12)
 
 
-def test_translation_residual_keeps_the_direction_its_docstring_promises(rng):
+def test_translation_residual_keeps_its_direction(rng):
     rig, poses, X_shift, _ = _two_candidates(rng)
     cal = Calibration(X=X_shift, Z=rig.Z, mount="eye_in_hand", method="shift")
     expect = se3.to_Rt(poses.A)[0] @ se3.to_Rt(rig.X)[0] @ np.array([0.005, 0.0, 0.0])
