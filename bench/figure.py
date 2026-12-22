@@ -8,16 +8,7 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from conditioning import CONES, cone_views
-
-from rigcal import diagnostics, metrics, se3, sim
-from rigcal import uncertainty as U
-from rigcal.solvers import mle
-
-TRIALS = 150
-N_SHOTS = 12
-SENSOR = U.SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
-NOISE = sim.NoiseModel(cam_rot_deg=0.05, cam_trans_mm=0.5)
+from conditioning import CACHE, N_SHOTS, TRIALS, measure
 
 THEMES = {
     "light": dict(surface="#fcfcfb", ink="#0b0b0b", muted="#52514e", grid="#e2e1dd",
@@ -25,25 +16,6 @@ THEMES = {
     "dark": dict(surface="#1a1a19", ink="#ffffff", muted="#c3c2b7", grid="#383835",
                  series=("#3987e5", "#d95926")),
 }
-
-
-def measure() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    spread, residual, truth = [], [], []
-    for cone in CONES:
-        sp, res, tr = [], [], []
-        for trial in range(TRIALS):
-            rng = np.random.default_rng(10_000 + trial)
-            rig = sim.make_rig(rng)
-            views = cone_views(rng, N_SHOTS, cone)
-            s = sim.session(rng, views=views, rig=rig, noise=NOISE)
-            cal = mle.refine(s.poses, rig.X, rig.Z, sigma=SENSOR)
-            sp.append(diagnostics.axis_spread(s.poses.motions("all")))
-            res.append(metrics.eR2(s.poses, cal))
-            tr.append(se3.pose_error(cal.X, rig.X)[1] * 1e3)
-        spread.append(np.median(sp))
-        residual.append(np.median(res))
-        truth.append(np.median(tr))
-    return np.array(spread), np.array(residual), np.array(truth)
 
 
 def draw(spread, residual, truth, theme: str, path: Path) -> None:
@@ -105,9 +77,16 @@ def draw(spread, residual, truth, theme: str, path: Path) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=str(Path(__file__).resolve().parents[1] / "docs" / "img"))
-    out = Path(ap.parse_args().out)
+    ap.add_argument("--fresh", action="store_true", help="measure again")
+    args = ap.parse_args()
+    out = Path(args.out)
 
-    spread, residual, truth = measure()
+    if CACHE.exists() and not args.fresh:
+        with np.load(CACHE) as z:
+            m = dict(z)
+    else:
+        m = measure()
+    spread, residual, truth = m["spread"], m["residual"], m["trans"]
     for theme in THEMES:
         path = out / f"conditioning_{theme}.png"
         draw(spread, residual, truth, theme, path)

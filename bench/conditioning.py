@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,8 @@ N_SHOTS = 12
 SENSOR = U.SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
 NOISE = sim.NoiseModel(cam_rot_deg=0.05, cam_trans_mm=0.5)
 CONES = (60.0, 20.0, 5.0, 2.0, 1.0, 0.5, 0.2)
+CACHE = Path(__file__).resolve().parent / "out" / "conditioning.npz"
+WORKERS = 4
 
 
 def cone_views(rng: np.random.Generator, n: int, half_angle_deg: float) -> np.ndarray:
@@ -39,34 +42,46 @@ def cone_views(rng: np.random.Generator, n: int, half_angle_deg: float) -> np.nd
     return se3.from_Rt(R, t)
 
 
+def one_cone(cone: float) -> np.ndarray:
+    trials = []
+    for trial in range(TRIALS):
+        rng = np.random.default_rng(10_000 + trial)
+        rig = sim.make_rig(rng)
+        views = cone_views(rng, N_SHOTS, cone)
+        s = sim.session(rng, views=views, rig=rig, noise=NOISE)
+        motions = s.poses.motions("all")
+        cal = mle.refine(s.poses, rig.X, rig.Z, sigma=SENSOR)
+        er, et = se3.pose_error(cal.X, rig.X)
+        trials.append(
+            (
+                diagnostics.axis_spread(motions),
+                diagnostics.observability(motions).condition,
+                metrics.eR2(s.poses, cal),
+                np.degrees(er),
+                et * 1e3,
+            )
+        )
+    return np.median(trials, axis=0)
+
+
+def measure() -> dict[str, np.ndarray]:
+    with ProcessPoolExecutor(WORKERS) as pool:
+        medians = list(pool.map(one_cone, CONES))
+    names = ("spread", "condition", "residual", "rot", "trans")
+    out = dict(zip(names, np.transpose(medians), strict=True))
+    CACHE.parent.mkdir(exist_ok=True)
+    np.savez(CACHE, **out)
+    return out
+
+
 def main() -> None:
     print(heading(f"{N_SHOTS} shots, {TRIALS} trials, camera noise fixed at 0.05 deg / 0.5 mm"))
-    rows = []
-    for cone in CONES:
-        res, rot, trans, spread, cond = [], [], [], [], []
-        for trial in range(TRIALS):
-            rng = np.random.default_rng(10_000 + trial)
-            rig = sim.make_rig(rng)
-            views = cone_views(rng, N_SHOTS, cone)
-            s = sim.session(rng, views=views, rig=rig, noise=NOISE)
-            motions = s.poses.motions("all")
-            cal = mle.refine(s.poses, rig.X, rig.Z, sigma=SENSOR)
-            res.append(metrics.eR2(s.poses, cal))
-            er, et = se3.pose_error(cal.X, rig.X)
-            rot.append(np.degrees(er))
-            trans.append(et * 1e3)
-            spread.append(diagnostics.axis_spread(motions))
-            cond.append(diagnostics.observability(motions).condition)
-        rows.append(
-            [
-                f"{cone:g}",
-                f"{np.median(spread):.3f}",
-                f"{np.median(cond):.1f}",
-                f"{np.median(res):.4f}",
-                f"{np.median(rot):.4f}",
-                f"{np.median(trans):.3f}",
-            ]
-        )
+    m = measure()
+    columns = [
+        [f"{v:.{d}f}" for v in m[name]]
+        for name, d in (("spread", 3), ("condition", 1), ("residual", 4), ("rot", 4), ("trans", 3))
+    ]
+    rows = list(zip([f"{cone:g}" for cone in CONES], *columns, strict=True))
 
     print(
         table(
@@ -75,9 +90,7 @@ def main() -> None:
         )
     )
 
-    r = np.array([float(x[3]) for x in rows])
-    t = np.array([float(x[5]) for x in rows])
-    c = np.array([float(x[2]) for x in rows])
+    r, t, c = m["residual"], m["trans"], m["condition"]
     print(
         f"\nover this sweep the residual moves {r.max() / r.min():.2f}x while the true "
         f"translation error moves {t.max() / t.min():.2f}x. The condition number reported by "
