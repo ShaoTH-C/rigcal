@@ -215,7 +215,7 @@ def test_solve_writes_the_calibration_it_printed(capsys, tmp_path):
     assert np.allclose(_translation(text, "gripper_T_cam"), cal.X[:3, 3], atol=1e-5)
 
 
-@pytest.mark.parametrize("method", ["mle", *list_methods()])
+@pytest.mark.parametrize("method", list_methods())
 def test_solve_accepts_every_registered_method(capsys, tmp_path, method):
     _, poses, _ = _demo(capsys, tmp_path, shots=10)
     code, text, _ = _run(capsys, "solve", str(poses), "--method", method)

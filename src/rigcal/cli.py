@@ -363,7 +363,7 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--method",
         default="mle",
-        choices=["mle", *list_methods()],
+        choices=list_methods(),
         metavar="NAME",
         help="solver to use (default: mle). `rigcal methods` lists them",
     )
