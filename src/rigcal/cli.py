@@ -50,17 +50,28 @@ no hardware to hand?
 def _solve(args) -> tuple[str, int]:
     poses = _load(args.poses, args.mount)
 
+    sigma = _sensor_noise(args)
+
+    # camera noise gives a turntable rank 6, solve() still raises on the arm's parallel axes
     obs = diagnostics.observability(poses.motions(args.pairing))
+    refusal = ""
     if obs.rank < 6:
+        refusal = (
+            f"{6 - obs.rank} of the 6 degrees of freedom are not determined by these shots, so "
+            "any answer would be part guess."
+        )
+    else:
+        try:
+            cal = solve(poses, method=args.method, pairing=args.pairing, sigma=sigma)
+        except ValueError as exc:
+            refusal = str(exc)
+    if refusal:
         return (
-            f"{obs}\n\nNot solving: {6 - obs.rank} of the 6 degrees of freedom are not "
-            "determined by these shots, so any answer would be part guess. Run "
-            f"'rigcal check {args.poses}' for the whole picture and "
-            f"'rigcal plan {args.poses}' for what to shoot next.",
+            f"{obs}\n\nNot solving: {refusal} Run 'rigcal check {args.poses}' for the whole "
+            f"picture and 'rigcal plan {args.poses}' for what to shoot next.",
             WARNED,
         )
 
-    cal = solve(poses, method=args.method, pairing=args.pairing, sigma=_sensor_noise(args))
     if args.out is not None:
         io.save_calibration(cal, args.out)
 

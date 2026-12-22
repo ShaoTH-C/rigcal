@@ -175,10 +175,10 @@ def test_solve_reports_a_solver_that_refuses_rather_than_a_traceback(capsys, tmp
     _, poses, _ = _demo(capsys, tmp_path, "turntable", shots=12)
     code, text, err = _run(capsys, "solve", str(poses))
 
-    assert code == 2
-    assert text == ""
-    assert err.startswith("rigcal: ")
-    assert "Traceback" not in err
+    assert code == 1
+    assert err == ""
+    assert "Not solving: shah" in text
+    assert "rigcal plan" in text
 
 
 def test_solve_json_round_trips(capsys, tmp_path):
