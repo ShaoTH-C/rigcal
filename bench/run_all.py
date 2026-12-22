@@ -1,10 +1,4 @@
-"""Every claim the README makes, in one run.
-
-    python bench/run_all.py            # about four minutes on a laptop
-    python bench/run_all.py --quick    # fewer Monte-Carlo runs, same shape
-
-Each script is also runnable on its own. Nothing here writes to the repository.
-"""
+"""Every table in the README except the real arm, which needs a download."""
 
 from __future__ import annotations
 
@@ -15,7 +9,7 @@ import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
-SCRIPTS = ("degeneracy", "conditioning", "covariance", "holdout", "outliers", "planning")
+SCRIPTS = ("degeneracy", "conditioning", "covariance", "faults", "holdout", "outliers", "planning")
 
 
 def main() -> int:
