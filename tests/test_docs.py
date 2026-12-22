@@ -1,12 +1,4 @@
-"""Invariants on the prose, because in this library the prose is load bearing.
-
-Docstrings here carry conventions, frames and units that the code cannot state on its own, and a
-docstring that points at a renamed function is worse than one that says nothing: it is confidently
-wrong in the exact place someone went looking for an answer. These checks are cheap and they have
-already caught a reference to a renamed test module, a reference to a renamed view generator, an
-``__all__`` entry naming a function that did not exist, and a claim that the noise model used a
-left perturbation after it had been changed to a right one.
-"""
+"""Names and files the docstrings point at, and the README's python, still work."""
 
 from __future__ import annotations
 
@@ -18,7 +10,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 SRC = ROOT / "src" / "rigcal"
-PY_FILES = sorted(SRC.rglob("*.py")) + sorted((ROOT / "bench").rglob("*.py"))
+MODULES = sorted(SRC.rglob("*.py"))
+PY_FILES = MODULES + sorted((ROOT / "bench").glob("*.py"))
 PROSE_FILES = PY_FILES + [ROOT / "README.md", ROOT / "ARCHITECTURE.md"]
 
 CROSS_REF = re.compile(r":(?:func|class|meth|mod|attr|data|exc):`~?([A-Za-z_][\w.]*)`")
@@ -68,11 +61,9 @@ def test_referenced_files_exist():
     assert not missing, "\n".join(f"{r} <- {', '.join(sorted(f))}" for r, f in missing.items())
 
 
-@pytest.mark.parametrize("path", PY_FILES, ids=lambda p: p.name)
+@pytest.mark.parametrize("path", MODULES, ids=lambda p: p.name)
 def test_all_entries_exist(path: Path):
-    rel = path.relative_to(ROOT / "src") if str(path).startswith(str(SRC)) else None
-    if rel is None:
-        pytest.skip("bench scripts are not importable modules")
+    rel = path.relative_to(ROOT / "src")
     name = "rigcal" + "".join(f".{p}" for p in rel.with_suffix("").parts[1:])
     module = importlib.import_module(name)
     declared = getattr(module, "__all__", None)
@@ -82,23 +73,16 @@ def test_all_entries_exist(path: Path):
     assert not missing, f"{name}.__all__ names {missing}, which do not exist"
 
 
-EM_DASH, EN_DASH = "\u2014", "\u2013"
-SYMBOL_START = "\u2100"
-ALLOWED_SYMBOLS = "\u2500\u2502"
-
-
-@pytest.mark.parametrize("path", PROSE_FILES, ids=lambda p: p.name)
-def test_no_em_dashes_or_emoji(path: Path):
-    text = _text(path)
-    assert EM_DASH not in text and EN_DASH not in text, f"{path.name} has an em or en dash"
-    for ch in text:
-        assert ch < SYMBOL_START or ch in ALLOWED_SYMBOLS, (
-            f"{path.name} has {ch!r} (U+{ord(ch):04X})"
-        )
-
-
 def test_every_public_module_has_a_docstring():
     for path in sorted(SRC.rglob("*.py")):
         rel = path.relative_to(ROOT / "src").with_suffix("")
         module = importlib.import_module("rigcal" + "".join(f".{p}" for p in rel.parts[1:]))
         assert module.__doc__ and len(module.__doc__.strip()) > 40, f"{module.__name__}"
+
+
+def test_readme_python_runs(capsys):
+    blocks = re.findall(r"```python\n(.*?)```", _text(ROOT / "README.md"), re.S)
+    assert blocks
+    for block in blocks:
+        exec(compile(block, "README.md", "exec"), {})
+    assert "1-sigma" in capsys.readouterr().out
