@@ -137,6 +137,11 @@ def estimators(sigma: U.SensorNoise):
     ]
 
 
+def unstated(poses):
+    cal = rigcal.solve(poses)
+    return cal.X, cal.cov
+
+
 def disagreement(poses, estimate, pairs) -> tuple[float, float, float]:
     nees, claimed, actual = [], [], []
     for a, b in pairs:
@@ -176,8 +181,13 @@ def error_bars(poses, sigma) -> None:
         cal = fit(p, per_axis)
         return cal.X, cal.cov
 
+    cases = [
+        *estimators(sigma),
+        ("AX=ZB   one sigma per axis", six_sigmas),
+        ("AX=ZB   no sigma given", unstated),
+    ]
     rows = []
-    for label, estimate in [*estimators(sigma), ("AX=ZB   one sigma per axis", six_sigmas)]:
+    for label, estimate in cases:
         nees, claimed, actual = disagreement(poses, estimate, pairs)
         rows.append(
             [label, f"{nees:.1f}", f"{claimed:.2f}", f"{actual:.2f}", f"{actual / claimed:.2f}x"]

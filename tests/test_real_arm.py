@@ -79,3 +79,6 @@ def test_default_noise_is_rejected_and_the_transported_bar_fits_the_scatter():
     assert ratio["AX=XB   transported, (J'WJ)^-1"] > 2.0
     assert ratio["AX=XB   sigma as given"] > 4.0
     assert 0.6 < ratio["AX=XB   transported, sandwich"] < 1.4
+
+    _, claimed, actual = real_arm.disagreement(poses, real_arm.unstated, pairs)
+    assert claimed > actual, "guessing the noise is meant to cost width, not honesty"
