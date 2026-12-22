@@ -87,9 +87,10 @@ def _solve(args) -> tuple[str, int]:
 
 def _check(args) -> tuple[str, int]:
     poses = _load(args.poses, args.mount)
+    noise = _sensor_noise(args)
     motions = poses.motions(args.pairing)
     obs = diagnostics.observability(motions)
-    severe = [d for d in diagnostics.degeneracies(motions) if d.severity == "severe"]
+    severe = [d for d in diagnostics.degeneracies(motions, noise) if d.severity == "severe"]
 
     reasons = []
     if obs.rank < 6:
@@ -103,7 +104,7 @@ def _check(args) -> tuple[str, int]:
         if not reasons
         else f"NOT safe to solve ({', '.join(reasons)}) - read the explanation above"
     )
-    text = f"{diagnostics.report(poses, args.pairing)}\n\nverdict             {verdict}"
+    text = f"{diagnostics.report(poses, args.pairing, noise)}\n\nverdict             {verdict}"
     return text, OK if not reasons else WARNED
 
 
@@ -399,6 +400,7 @@ def _build_parser() -> argparse.ArgumentParser:
         choices=PAIRINGS,
         help="which shots get differenced into motions (default: all)",
     )
+    _add_noise(p, robot=True)
     p.set_defaults(run=_check)
 
     p = sub.add_parser(

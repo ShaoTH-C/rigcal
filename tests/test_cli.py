@@ -152,6 +152,18 @@ def test_check_accepts_every_pairing(capsys, tmp_path, pairing):
     assert f"({pairing} pairing)" in text
 
 
+def test_check_holds_the_shots_against_the_noise_it_is_given(capsys, tmp_path):
+    noise = sim.NoiseModel(cam_rot_deg=0.3, cam_trans_mm=3.0)
+    path = tmp_path / "noisy.json"
+    io.save_poses(sim.session(np.random.default_rng(0), n=20, noise=noise).poses, path)
+
+    code, text, _ = _run(capsys, "check", str(path))
+    assert code == 1 and "screw_incongruent" in text
+
+    code, text, _ = _run(capsys, "check", str(path), "--cam-rot-deg", "0.3", "--cam-trans-mm", "3")
+    assert code == 0 and "screw_incongruent" not in text
+
+
 def test_solve_exits_zero_when_the_answer_is_clean(capsys, tmp_path):
     _, poses, _ = _demo(capsys, tmp_path)
     code, text, err = _run(capsys, "solve", str(poses))
