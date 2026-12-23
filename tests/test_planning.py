@@ -475,9 +475,9 @@ def test_the_unwhitened_inverse_is_not_an_error_bar():
     planner = np.linalg.inv(information(motions, SIGMA, whiten=False))
     J = mle.jacobian_axxb(rig.X, motions)
     W = np.linalg.inv(motion_residual_blocks(poses, motions, rig.X, sensor))
-    honest = sandwich_covariance(J, W, motion_residual_covariance(poses, motions, rig.X, sensor))
+    cov = sandwich_covariance(J, W, motion_residual_covariance(poses, motions, rig.X, sensor))
 
-    ratio = np.sqrt(np.diag(honest) / np.diag(planner))
+    ratio = np.sqrt(np.diag(cov) / np.diag(planner))
     print("\ninv(M) vs the sandwich covariance, per-axis sigma ratio: "
           + " ".join(f"{r:.2f}" for r in ratio))
 
@@ -493,7 +493,7 @@ def test_the_criterion_ranks_designs_like_the_correct_covariance():
     pool = suggest_views(rng, 200)
     sensor = SensorNoise(cam_rot_deg=0.05, cam_trans_mm=0.5)
 
-    criterion, honest = [], []
+    criterion, achieved = [], []
     for _ in range(40):
         poses = sim.poses_from_views(rig, pool[rng.choice(len(pool), size=8, replace=False)])
         motions = poses.motions("all")
@@ -501,9 +501,9 @@ def test_the_criterion_ranks_designs_like_the_correct_covariance():
         J = mle.jacobian_axxb(rig.X, motions)
         W = np.linalg.inv(motion_residual_blocks(poses, motions, rig.X, sensor))
         S = motion_residual_covariance(poses, motions, rig.X, sensor)
-        honest.append(-np.linalg.slogdet(sandwich_covariance(J, W, S))[1])
+        achieved.append(-np.linalg.slogdet(sandwich_covariance(J, W, S))[1])
 
-    rho = float(spearmanr(criterion, honest).statistic)
+    rho = float(spearmanr(criterion, achieved).statistic)
     print(f"\nspearman(whitened log det, -log det of the sandwich covariance) = {rho:.3f}")
     assert rho > 0.9
 

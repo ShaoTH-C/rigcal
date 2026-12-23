@@ -177,8 +177,7 @@ class Observability:
             lines = [
                 f"{self.nullity} of the 6 degrees of freedom of {self.x_name} "
                 f"{'is' if self.nullity == 1 else 'are'} unobservable. Every X in that family "
-                f"fits the motions exactly as well as any other, so a solver will return one of "
-                f"them without complaint:"
+                f"fits the motions equally well:"
             ]
             lines += [f"  - {text}" for text in self._directions()]
         lines.append(self._remedy())
@@ -187,14 +186,13 @@ class Observability:
     def _cost(self) -> str:
         if self.condition > _COND_COLLAPSE:
             return (
-                "The smallest singular value is at the noise floor of any real camera, so treat "
-                "this as rank deficient rather than merely bad: a set at condition 1222 measured "
-                "2.1 m of translation error where the linear trend predicted 110 mm."
+                "The smallest singular value is at the noise floor of a real camera, so treat "
+                "this as rank deficient. A set at condition 1222 came out 2.1 m off."
             )
         return (
-            f"Measured trend on sets like this, at 0.05 deg / 0.5 mm camera noise: about "
-            f"{0.09 * self.condition:.1f} mm of translation error against a 0.4 mm floor. "
-            f"Small-angle sets came out 2.6x worse than the trend."
+            f"At 0.05 deg / 0.5 mm of camera noise, sets with this condition come out about "
+            f"{0.09 * self.condition:.1f} mm off and well posed ones 0.4 mm. Sets with small "
+            f"angles were 2.6x worse than that."
         )
 
     def _directions(self) -> list[str]:
@@ -208,8 +206,7 @@ class Observability:
         out = []
         if len(pure) == 3:
             out.append(
-                f"the whole translation of {self.x_name} - all three axes, "
-                f"nothing constrains where it sits"
+                f"the whole translation of {self.x_name}, along all three axes"
             )
         elif len(pure) == 2:
             u, v = _unit(pure[0][:3]), _unit(pure[1][:3])
@@ -237,21 +234,18 @@ class Observability:
     def _remedy(self) -> str:
         if self.median_angle < MIN_ANGLE_RAD:
             return (
-                f"The motions barely rotate (median {np.degrees(self.median_angle):.2f} deg), "
-                f"which is the cause. Rotating the wrist is what constrains a mount offset; "
-                f"add motions of at least {np.degrees(WEAK_ANGLE_RAD):.0f} deg."
+                f"The motions barely rotate (median {np.degrees(self.median_angle):.2f} deg). "
+                f"Rotation is what fixes the mount offset, add motions of at least "
+                f"{np.degrees(WEAK_ANGLE_RAD):.0f} deg."
             )
         if self.spread < MIN_AXIS_SPREAD:
             return (
-                f"The rotation axes are near parallel (spread {self.spread:.3f}), which is the "
-                f"cause. Add one motion that rotates about a different axis - two non-parallel "
-                f"axes is the whole requirement, and axes inside a cone of 8 deg already "
-                f"measured within 2.8x of the noise floor. Adding pure translations does not "
-                f"help: a translation along the shared axis commutes with them too."
+                f"The rotation axes are near parallel (spread {self.spread:.3f}). Add a motion "
+                f"that rotates about a different axis. Axes inside a cone of 8 deg already come "
+                f"within 2.8x of the noise floor. Pure translations do not help."
             )
         return (
-            "Add motions with larger rotations about axes further apart, and re-run this "
-            "check before solving."
+            "Add motions with larger rotations about axes further apart."
         )
 
     def __str__(self) -> str:
@@ -417,9 +411,8 @@ def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[
                 f"all {len(angles)} motions rotate by less than "
                 f"{np.degrees(MIN_ANGLE_RAD):.0f} deg (max "
                 f"{np.degrees(angles.max()):.3f} deg)",
-                "Rotation is what constrains the mount offset. A gantry that only translates "
-                "determines the rotation of X and nothing of its translation, whatever the "
-                "solver reports.",
+                "Rotate the gripper between shots. Pure translations determine the rotation of "
+                "X and nothing of its translation.",
             )
         )
     elif np.any(small):
@@ -429,8 +422,7 @@ def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[
                 "warning",
                 f"{int(small.sum())} of {len(angles)} motions rotate by less than "
                 f"{np.degrees(MIN_ANGLE_RAD):.0f} deg",
-                "Drop them or take more separated shots; error goes as 1/theta, so these rows "
-                "add noise faster than they add information.",
+                "Drop them or rotate further between shots, the error goes as 1/theta.",
             )
         )
 
@@ -442,8 +434,7 @@ def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[
                 "severe" if spread < 1e-3 else "warning",
                 f"axis spread {spread:.4f} is below {MIN_AXIS_SPREAD:.2f}; the rotation axes "
                 f"are near parallel",
-                "Add a motion about a different axis. Two non-parallel axes is the entire "
-                "requirement, and pure translations do not substitute for one.",
+                "Add a motion about a different axis.",
             ),
         )
 
@@ -455,8 +446,8 @@ def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[
                 "warning",
                 f"median motion angle {np.degrees(median):.1f} deg is below "
                 f"{np.degrees(WEAK_ANGLE_RAD):.0f} deg",
-                "Usable but lossy: measured 3.5x the translation error of a 120 deg set at the "
-                "same noise. Rotate further between shots.",
+                "Rotate further between shots. The translation error is about 3.5x that of a "
+                "120 deg set at the same noise.",
             )
         )
 
@@ -468,8 +459,8 @@ def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[
                 f"{int(near_pi.sum())} of {len(angles)} motions are within "
                 f"{np.degrees(NEAR_PI_RAD):.1f} deg of a half turn, where the screw axis sign "
                 f"is not decidable",
-                "Harmless for a simultaneous solver and good for conditioning, but the pitch "
-                "congruence test and any dual-quaternion method need the sign fixed first.",
+                "Good for conditioning and fine for mle. The pitch congruence and the "
+                "dual-quaternion methods need the sign fixed first.",
             )
         )
 
@@ -496,11 +487,9 @@ def _incongruent(motions: MotionSet, ratio: float, noise: SensorNoise | None) ->
         f"(rms {np.degrees(_rms(congruence[:, 0])):.4f} deg against an expected "
         f"{np.degrees(_rms(congruence_expectation(motions, noise))):.4f}); worst is motion "
         f"{worst}, shots {poses.label(i)} and {poses.label(j)}",
-        "A valid pair rotates through the same angle on both sides whatever X is, so this is "
-        "not a conditioning problem and no solver will fix it. Look for shots that are out of "
-        "order, a dropped frame that shifted one stream against the other, or a flipped planar "
-        "pose. If the data really is that noisy, say so with a matching SensorNoise and the "
-        "check goes quiet.",
+        "Both sides of a valid pair rotate through the same angle whatever X is. Look for shots "
+        "that are out of order, a dropped frame that shifted one stream against the other, or a "
+        "flipped planar pose. If the camera is that noisy, state it in the SensorNoise.",
     )
 
 
@@ -556,7 +545,7 @@ def report(poses: PoseSet, pairing: str = "all", noise: SensorNoise | None = Non
 
     flags = degeneracies(motions, noise)
     if not flags:
-        lines.append("degeneracies        none of the cheap checks fired")
+        lines.append("degeneracies        none found")
     else:
         lines.append("degeneracies")
         for d in flags:

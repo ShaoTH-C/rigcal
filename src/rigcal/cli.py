@@ -35,12 +35,11 @@ _CRITERION_UNITS = {
 
 EPILOG = """\
 exit codes
-  0   the command did what it says
-  1   there is an answer, but it is not one to trust: the calibration carries warnings, or the
-      geometry cannot determine it. A script that consumes this number is consuming noise.
+  0   done
+  1   the shots do not determine the answer, or the answer comes with warnings
   2   bad usage, or the input could not be read
 
-no hardware to hand?
+on a simulated session
   rigcal demo --out session
   rigcal check session/poses.json
   rigcal solve session/poses.json
@@ -57,8 +56,7 @@ def _solve(args) -> tuple[str, int]:
     refusal = ""
     if obs.rank < 6:
         refusal = (
-            f"{6 - obs.rank} of the 6 degrees of freedom are not determined by these shots, so "
-            "any answer would be part guess."
+            f"{6 - obs.rank} of the 6 degrees of freedom are not determined by these shots."
         )
     else:
         try:
@@ -67,8 +65,8 @@ def _solve(args) -> tuple[str, int]:
             refusal = str(exc)
     if refusal:
         return (
-            f"{obs}\n\nNot solving: {refusal} Run 'rigcal check {args.poses}' for the whole "
-            f"picture and 'rigcal plan {args.poses}' for what to shoot next.",
+            f"{obs}\n\nNot solving: {refusal} 'rigcal check {args.poses}' prints the full "
+            f"report and 'rigcal plan {args.poses}' the views to shoot next.",
             WARNED,
         )
 
@@ -121,8 +119,7 @@ def _plan(args) -> tuple[str, int]:
     lines = [
         f"plan: {args.k} more views for a {len(poses)}-shot {poses.mount} session, "
         f"ranked by {args.criterion}-optimality",
-        "each one is a cam_T_target - where the board should sit in the camera frame when you "
-        "shoot it",
+        "each view is a cam_T_target, where the board should sit in the camera frame",
         "",
     ]
     current, remaining = poses, pool
@@ -186,7 +183,7 @@ def _demo(args) -> tuple[str, int]:
                 f"seed {args.seed}",
                 f"wrote {path}",
                 "",
-                "ground truth, which a real session does not have",
+                "ground truth",
                 f"  {x_name:<{w}}  t = {_vec(t, 5)} m"
                 f"   rot = {np.degrees(se3.rotation_angle(R)):.3f} deg",
                 f"  {z_name:<{w}}  t = {_vec(tz, 5)} m",
@@ -214,12 +211,10 @@ def _methods(args) -> tuple[str, int]:
     lines = [
         "solvers, for --method",
         "",
-        "  mle         the default: a closed form for the initial guess, then Gauss-Newton on",
-        "              the manifold with the sensor noise as the weight. The only one that",
-        "              reports a covariance worth quoting.",
-        "",
-        "  msac        consensus over shots first, then mle on the survivors. Reach for it when",
-        "              a shot might be wrong rather than merely noisy.",
+        "  mle         the default. A closed form for the initial guess, then Gauss-Newton on",
+        "              the manifold, weighted by the sensor noise",
+        "  msac        consensus over whole shots, then mle on the ones that agree. Use it when",
+        "              some shots may be bad",
         "",
         "  AX = XB, from relative motions  (--pairing decides which shots get differenced)",
     ]
@@ -228,8 +223,8 @@ def _methods(args) -> tuple[str, int]:
     lines += [f"    {name}" for name in sorted(POSE_SOLVERS)]
     lines += [
         "",
-        "  A closed form is polished by mle afterwards unless it fails first, and the result",
-        "  says so: park+mle, shah+mle.",
+        "  A closed form is refined by mle afterwards, and the result is named after both:",
+        "  park+mle, shah+mle.",
     ]
     return "\n".join(lines), OK
 
@@ -253,9 +248,8 @@ def _sensor_noise(args) -> SensorNoise:
     noise = SensorNoise(**figures)
     if noise.is_zero():
         raise ValueError(
-            "every noise figure is zero, so each residual weighs infinity and the covariance "
-            "means nothing. Pass the noise your detector actually has, e.g. --cam-rot-deg 0.05 "
-            "--cam-trans-mm 0.5."
+            "every noise figure is zero. Pass the noise your detector has, for example "
+            "--cam-rot-deg 0.05 --cam-trans-mm 0.5."
         )
     return noise
 
@@ -263,9 +257,8 @@ def _sensor_noise(args) -> SensorNoise:
 def _plan_sigma(args) -> tuple[float, float]:
     if args.cam_rot_deg <= 0.0 or args.cam_trans_mm <= 0.0:
         raise ValueError(
-            "planning whitens by the camera noise, so --cam-rot-deg and --cam-trans-mm must "
-            "both be positive; unwhitened, the a and e criteria add square metres to square "
-            "radians and rank designs by the unit you chose."
+            "planning weighs rotation against translation by the camera noise, so --cam-rot-deg "
+            "and --cam-trans-mm must both be positive."
         )
     return args.cam_trans_mm * 1e-3, args.cam_rot_deg * DEG
 
@@ -327,8 +320,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "--mount",
         choices=MOUNTS,
         help="which rig this is, for a file that does not say. eye_in_hand is a camera on the "
-        "gripper, eye_to_hand a camera on the workcell. They solve for different transforms, "
-        "so a file that names one and a flag that names the other is an error, not an override",
+        "gripper, eye_to_hand a camera beside the robot",
     )
 
     parser = argparse.ArgumentParser(
@@ -336,10 +328,9 @@ def _build_parser() -> argparse.ArgumentParser:
         parents=[shared],
         formatter_class=argparse.RawDescriptionHelpFormatter,
         description=_prose(
-            "Hand-eye and robot-world calibration with an error bar you can defend.\n\n"
-            "The point estimate is the easy part. These commands exist to tell you whether "
-            "your shots can determine the rig (check), how wrong the answer is (solve), and "
-            "where to point the camera next (plan)."
+            "Hand-eye and robot-world calibration for a camera and a robot arm.\n\n"
+            "check tells you whether your shots determine the answer, solve calibrates and "
+            "prints the 1-sigma, plan picks the views to shoot next."
         ),
         epilog=EPILOG,
     )
@@ -350,14 +341,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "solve",
         parents=[reads],
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        help="calibrate, and say how wrong the answer is",
+        help="calibrate and print the 1-sigma",
         description=_prose(
-            "Calibrate, and print the 1-sigma that goes with the answer.\n\n"
-            "The --cam figures are what your pose detector actually does. They are "
-            "transported into the residual frame before they become a covariance, which is "
-            "the difference between an error bar and a decoration; leave --robot at zero only "
-            "if you believe the arm. Exits 1 when the result carries warnings, so a script "
-            "cannot consume a number the library distrusts."
+            "Calibrate, and print the answer with its 1-sigma.\n\n"
+            "--cam-rot-deg and --cam-trans-mm are the noise of your pose detector, --robot-rot-deg "
+            "and --robot-trans-mm that of the arm. The 1-sigma follows from them. Exits 1 when the "
+            "answer comes with warnings."
         ),
     )
     p.add_argument("-o", "--out", metavar="OUT.json", help="write the calibration here")
@@ -384,14 +373,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "check",
         parents=[reads],
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        help="can these shots determine the rig at all? run this first",
+        help="tell whether the shots determine the answer",
         description=_prose(
-            "Everything the library knows about a session, without solving it.\n\n"
-            "Observability and its null space, screw congruence, the spread of the rotation "
-            "axes, and the cheap degeneracies. Rank deficiency is not a numerical problem and "
-            "no solver reports it: a turntable that only ever rolls about one axis leaves the "
-            "camera depth free forever, and every method will still return a confident "
-            "number. Exits 1 when that is what you have."
+            "Look at a session without solving it: observability and its null space, screw "
+            "congruence, the spread of the rotation axes and the known degeneracies.\n\n"
+            "Exits 1 when the shots do not determine the answer, for example when every "
+            "rotation is about the same axis."
         ),
     )
     p.add_argument(
@@ -407,13 +394,12 @@ def _build_parser() -> argparse.ArgumentParser:
         "plan",
         parents=[reads],
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        help="where to point the camera next",
+        help="pick the views to shoot next",
         description=_prose(
-            "Given the shots you have, the views worth taking next.\n\n"
-            "Each candidate is scored on every relative motion it would form against the "
-            "shots already taken, so a view that duplicates what you have scores low however "
-            "good it looks alone. The pool is camera-side feasible only - it knows nothing "
-            "about your robot, so filter it through your own reach before trusting it."
+            "Pick the views that add the most to the shots you have.\n\n"
+            "Each candidate is scored on the relative motions it forms with the shots already "
+            "taken. The candidates are views in which the camera sees the board, whether or not "
+            "your robot can reach them."
         ),
     )
     p.add_argument(
@@ -436,13 +422,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "demo",
         parents=[shared],
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        help="write a synthetic session so you can try this with no hardware",
-        description=_prose(
-            "Write a synthetic session to disk, and print the rig it was built from.\n\n"
-            "The ground truth is the point: on real data you can compute residuals but never "
-            "error, so this is the only way to see whether a command is telling you the "
-            "truth. Pick a degenerate scenario to watch check earn its keep."
-        ),
+        help="write a simulated session",
+        description="Write a simulated session to disk, and print the rig it was made from.",
     )
     p.add_argument(
         "--out",
@@ -456,9 +437,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--scenario",
         default="orbit",
         choices=SCENARIOS,
-        help="orbit and trajectory are well posed; turntable only ever rolls about one axis "
-        "and translation_only never rotates, and neither determines the rig; tremble rotates "
-        "too little to be usable (default: orbit)",
+        help="orbit and trajectory are well posed. turntable rolls about one axis, "
+        "translation_only never rotates and tremble rotates by a few degrees (default: orbit)",
     )
     p.add_argument(
         "--mount",
@@ -475,8 +455,7 @@ def _build_parser() -> argparse.ArgumentParser:
         help="convert a pose file between json, csv and npz",
         description=_prose(
             "Convert a pose file between json, csv and npz. The format comes from the "
-            "extension, and every transform is written as a full matrix, so the poses survive "
-            "the trip bit for bit."
+            "extension. Transforms are written as full matrices, so nothing is lost on the way."
         ),
     )
     p.add_argument("source", metavar="IN")
@@ -503,8 +482,8 @@ def _add_noise(p: argparse.ArgumentParser, robot: bool) -> None:
         type=float,
         default=0.05,
         metavar="D",
-        help="1-sigma orientation error of cam_T_target, about the board (default: 0.05). A "
-        "checkerboard at a metre is around 0.05 deg; an AprilTag is worse",
+        help="1-sigma orientation error of cam_T_target, about the board (default: 0.05, "
+        "around what a checkerboard gives at one metre)",
     )
     p.add_argument(
         "--cam-trans-mm",
@@ -521,14 +500,15 @@ def _add_noise(p: argparse.ArgumentParser, robot: bool) -> None:
         default=0.0,
         metavar="D",
         help="1-sigma orientation error of the forward kinematics, at the flange (default: 0). "
-        "An industrial arm against a laser tracker measures about 0.15",
+        "Around 0.15 for an industrial arm against a laser tracker",
     )
     p.add_argument(
         "--robot-trans-mm",
         type=float,
         default=0.0,
         metavar="MM",
-        help="1-sigma position error of the forward kinematics (default: 0, around 0.35 real)",
+        help="1-sigma position error of the forward kinematics (default: 0). Around 0.35 for "
+        "an industrial arm",
     )
 
 

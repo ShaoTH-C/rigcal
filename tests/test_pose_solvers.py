@@ -269,7 +269,7 @@ def test_the_axis_spread_threshold_has_the_margin_it_claims():
         got = diagnostics.axis_spread(poses.motions("chain"))
         assert got <= pose_solvers._MIN_SPREAD, f"{name} measured {got:.3e}"
 
-    honest = min(
+    solvable = min(
         diagnostics.axis_spread(_clean(kind, "eye_in_hand", 3, SEED + s)[1].motions("chain"))
         for kind in ("tremble", "orbit")
         for s in range(200)
@@ -286,13 +286,12 @@ def test_the_axis_spread_threshold_has_the_margin_it_claims():
     )
     print(f"\naxis spread: exactly degenerate 0, threshold {pose_solvers._MIN_SPREAD:.0e}, "
           f"perturbed turntable {perturbed:.2e}, worst of 400 solvable 3-shot sessions "
-          f"{honest:.2e}")
+          f"{solvable:.2e}")
     assert 0.0 < pose_solvers._MIN_SPREAD < 1e-9, (
-        "a rank tolerance of zero is not a tolerance; it happens to catch these sessions only "
-        "because axis_spread clips a degenerate scatter to exactly 0.0"
+        "zero only works while axis_spread clips a degenerate scatter to exactly 0.0"
     )
     assert perturbed > 100.0 * pose_solvers._MIN_SPREAD
-    assert honest > 1e3 * pose_solvers._MIN_SPREAD
+    assert solvable > 1e3 * pose_solvers._MIN_SPREAD
 
 
 def test_the_joint_rank_threshold_has_the_margin_it_claims():
@@ -304,12 +303,12 @@ def test_the_joint_rank_threshold_has_the_margin_it_claims():
         got = _joint_ratio(poses)
         assert got <= pose_solvers._JOINT_RCOND, f"{name} measured {got:.3e}"
 
-    honest = min(
+    solvable = min(
         _joint_ratio(_clean("tremble", "eye_in_hand", 3, SEED + s)[1]) for s in range(200)
     )
     print(f"joint rank ratio: threshold {pose_solvers._JOINT_RCOND:.0e}, worst of 200 "
-          f"solvable 3-shot tremble sessions {honest:.2e}")
-    assert honest > 1e3 * pose_solvers._JOINT_RCOND
+          f"solvable 3-shot tremble sessions {solvable:.2e}")
+    assert solvable > 1e3 * pose_solvers._JOINT_RCOND
 
 
 def test_a_flat_rotation_block_is_refused_but_a_tiny_one_is_not():
@@ -404,7 +403,7 @@ def test_dornaika_needs_its_quaternion_signs_recovered():
     assert fixed_worst < 1e-10
 
 
-def test_dornaika_sign_alternation_earns_its_loop():
+def test_dornaika_needs_more_than_one_sign_pass():
     def one_pass(poses):
         R_A, R_B = se3.to_Rt(poses.A)[0], se3.to_Rt(poses.B)[0]
         q_A = se3.rot_to_quat(R_A, scalar_first=True)

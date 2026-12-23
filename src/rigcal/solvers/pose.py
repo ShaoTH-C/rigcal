@@ -15,7 +15,7 @@ MIN_SHOTS = 3
 _RCOND = 1e-8
 
 _JOINT_RCOND = 1e-12
-"""Honest sessions go down to 5e-8"""
+"""Solvable sessions go down to 5e-8"""
 
 _MIN_SPREAD = 1e-12
 """A turntable with 0.02 deg of robot noise gives 7e-7 and has to pass"""

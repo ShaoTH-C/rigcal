@@ -159,7 +159,7 @@ def strobl_cost(
     sigma_rot_rad: float = 1.0,
     sigma_trans_m: float = 1.0,
 ) -> float:
-    """Strobl & Hirzinger 2006 Eq. 6. The default sigmas are placeholders"""
+    """Strobl & Hirzinger 2006 Eq. 6. Pass the sigmas of your own rig"""
     if not (sigma_rot_rad > 0 and sigma_trans_m > 0):
         raise ValueError(
             f"sigmas must be positive, got sigma_rot_rad={sigma_rot_rad}, "

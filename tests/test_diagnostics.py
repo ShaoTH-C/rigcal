@@ -553,7 +553,7 @@ def test_the_gate_is_what_check_was_missing(capsys):
 
     text = dg.report(broken, noise=sensor)
     assert "screw_incongruent" in text
-    assert "none of the cheap checks fired" not in text
+    assert "degeneracies        none found" not in text
     assert "NOT consistent with that noise" in text
 
 
@@ -587,10 +587,10 @@ def test_the_gate_reads_the_noise_you_state_and_not_the_noise_you_have(capsys):
 
     s = sim.session(np.random.default_rng(1000), n=14, views="orbit",
                     noise=sim.NoiseModel(0.2, 2.0))
-    honest = dg.congruence_ratio(
+    stated = dg.congruence_ratio(
         s.poses.motions("all"), SensorNoise(cam_rot_deg=0.2, cam_trans_mm=2.0)
     )
-    assert honest < dg.CONGRUENCE_RATIO
+    assert stated < dg.CONGRUENCE_RATIO
 
 
 def test_congruence_expectation_refuses_motions_it_cannot_scale(rng):
@@ -795,7 +795,7 @@ def test_report_covers_both_mounts(rng):
         assert "axis spread" in text
         assert "screw congruence" in text
         assert ("gripper_T_cam" if mount == "eye_in_hand" else "gripper_T_target") in text
-    assert "none of the cheap checks fired" in dg.report(_session(rng, "orbit").poses)
+    assert "degeneracies        none found" in dg.report(_session(rng, "orbit").poses)
 
 
 def test_observability_survives_ordinary_python(rng):
@@ -971,12 +971,12 @@ def test_noisy_turntable_is_full_rank_and_still_wrong(capsys):
               f"(best {min(errs):.4f}, worst {max(errs):.4f})")
 
     assert clean.rank == 5
-    assert o.rank == 6, "noise fills in the rank deficiency, which is the whole point"
+    assert o.rank == 6, "noise fills in the rank deficiency"
     assert o.singular_values[-1] / o.singular_values[0] > 1e3 * dg.RANK_TOL
     assert trans > 1.0, "and the answer is still metres wrong"
     assert min(errs) > 0.1
     assert o.condition > 300.0
-    assert "treat this as rank deficient rather than merely bad" in o.explain()
+    assert "treat this as rank deficient" in o.explain()
 
 
 def test_condition_number_predicts_the_error(capsys):
