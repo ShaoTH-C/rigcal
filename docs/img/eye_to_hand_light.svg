@@ -1,0 +1,45 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="420" height="222" viewBox="0 52 420 222">
+<style>
+  .part { fill: #e6e8eb; stroke: #1f2328; stroke-width: 1.4; stroke-linejoin: round }
+  .edge { stroke: #1f2328; stroke-linecap: round }
+  .body { stroke: #e6e8eb; stroke-linecap: round }
+  .dark { fill: #1f2328 }
+  .gap { fill: #ffffff; stroke: #1f2328; stroke-width: 1 }
+  .floor { stroke: #1f2328; stroke-width: 1.4 }
+  .see { stroke: #0072bd; stroke-width: 1; stroke-dasharray: 4 3; fill: #0072bd; fill-opacity: 0.08 }
+  .known { stroke: #1f2328; stroke-width: 1.8; fill: none }
+  .solve { stroke: #d62728; stroke-width: 2.2; fill: none }
+  text { font: 13px ui-monospace, Consolas, Menlo, monospace; fill: #1f2328 }
+  .red { fill: #d62728 }
+</style>
+<defs>
+  <marker id="k" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5.5" markerHeight="5.5" orient="auto"><path d="M0 0 8 4 0 8z" fill="#1f2328"/></marker>
+  <marker id="s" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="4.6" markerHeight="4.6" orient="auto"><path d="M0 0 8 4 0 8z" fill="#d62728"/></marker>
+</defs>
+<path class="see" d="M336 150 252 142 252 206z"/>
+<path class="part" d="M364 166H372V248H364z"/>
+<path class="edge" stroke-width="3" d="M368 244 346 262M368 244 390 262"/>
+<path class="floor" d="M14 262H406"/>
+<path class="part" d="M58 262 66 240H124L132 262z"/>
+<path class="part" d="M78 240V200H112V240z"/>
+<path class="edge" stroke-width="24" d="M95 194 132 84"/><path class="body" stroke-width="21.2" d="M95 194 132 84"/>
+<path class="edge" stroke-width="19" d="M132 84 238 74"/><path class="body" stroke-width="16.2" d="M132 84 238 74"/>
+<circle class="part" cx="95" cy="194" r="19"/><circle class="part" cx="95" cy="194" r="6"/>
+<circle class="part" cx="132" cy="84" r="15"/><circle class="part" cx="132" cy="84" r="5"/>
+<path class="part" d="M229 74V104H251V74z"/>
+<circle class="part" cx="240" cy="74" r="13"/><circle class="part" cx="240" cy="74" r="4"/>
+<path class="part" d="M224 104H256V111H224z"/>
+<path class="part" d="M227 111H233V130H227zM247 111H253V130H247z"/>
+<path class="gap" d="M224.0 128.0 252.0 142.0 252.0 206.0 224.0 192.0z"/>
+<path class="dark" d="M224.0 128.0 231.0 131.5 231.0 142.2 224.0 138.7zM224.0 149.3 231.0 152.8 231.0 163.5 224.0 160.0zM224.0 170.7 231.0 174.2 231.0 184.8 224.0 181.3zM231.0 142.2 238.0 145.7 238.0 156.3 231.0 152.8zM231.0 163.5 238.0 167.0 238.0 177.7 231.0 174.2zM231.0 184.8 238.0 188.3 238.0 199.0 231.0 195.5zM238.0 135.0 245.0 138.5 245.0 149.2 238.0 145.7zM238.0 156.3 245.0 159.8 245.0 170.5 238.0 167.0zM238.0 177.7 245.0 181.2 245.0 191.8 238.0 188.3zM245.0 149.2 252.0 152.7 252.0 163.3 245.0 159.8zM245.0 170.5 252.0 174.0 252.0 184.7 245.0 181.2zM245.0 191.8 252.0 195.3 252.0 206.0 245.0 202.5z"/>
+<path class="part" d="M346 143 336 139V161L346 157z"/>
+<path class="part" d="M346 134H386V166H346z"/>
+<path class="known" marker-end="url(#k)" d="M112 236 226 128"/>
+<text text-anchor="middle" transform="translate(169 182) rotate(-43.5)" dy="-7">base_T_gripper</text>
+<path class="known" marker-end="url(#k)" d="M334 150 257 172"/>
+<text x="296" y="122">cam_T_target</text>
+<path class="solve" marker-end="url(#s)" d="M250 120C274 122 278 144 256 154"/>
+<text class="red" x="275" y="131">X</text>
+<path class="solve" marker-end="url(#s)" d="M112 250H280C322 250 336 214 338 166"/>
+<text class="red" x="182" y="243">Z</text>
+</svg>
