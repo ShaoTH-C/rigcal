@@ -1,4 +1,4 @@
-"""Every table in the README except the real arm, which needs a download."""
+"""Every table in docs/measurements.md except the real arm, which needs a download."""
 
 from __future__ import annotations
 

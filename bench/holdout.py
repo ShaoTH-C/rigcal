@@ -60,10 +60,7 @@ def main() -> None:
             [["", "deg", "deg", "x", "mm", "mm", "x", ""], *rows],
         )
     )
-    print(
-        "\nThe gap is the price of reporting the number you fitted. It shrinks as shots are "
-        "added, which is the signature of overfitting rather than of a broken estimator."
-    )
+    print("\ngap is the error on the held-out shots over the error on the fitted ones")
 
 
 if __name__ == "__main__":

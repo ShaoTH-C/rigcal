@@ -76,9 +76,8 @@ def main() -> None:
         s.poses.cam_T_target[s.outliers], s.clean.cam_T_target[s.outliers]
     )
     print(
-        f"\na flipped shot moves the camera pose by {np.degrees(rot).mean():.1f} deg and "
-        f"{trans.mean() * 1e3:.4f} mm. The translation is what a reprojection check would notice, "
-        "and it did not move."
+        f"\na flipped shot turns the board by {np.degrees(rot).mean():.1f} deg and moves it by "
+        f"{trans.mean() * 1e3:.4f} mm"
     )
 
 if __name__ == "__main__":

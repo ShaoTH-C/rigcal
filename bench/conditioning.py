@@ -92,10 +92,8 @@ def main() -> None:
 
     r, t, c = m["residual"], m["trans"], m["condition"]
     print(
-        f"\nover this sweep the residual moves {r.max() / r.min():.2f}x while the true "
-        f"translation error moves {t.max() / t.min():.2f}x. The condition number reported by "
-        f"rigcal.diagnostics.observability moves {c.max() / c.min():.1f}x and tracks the error "
-        f"the residual cannot see."
+        f"\nlargest over smallest: residual {r.max() / r.min():.2f}x, translation error "
+        f"{t.max() / t.min():.2f}x, condition number {c.max() / c.min():.1f}x"
     )
 
 

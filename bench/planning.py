@@ -113,10 +113,7 @@ def degeneracy_rescue() -> None:
             [["", "of 6", "of 6", "", "deg", "by that angle"], *rows],
         )
     )
-    print(
-        "\nThe planner is scoring log det of the Fisher information and knows nothing about the "
-        "shared axis. It picks a motion far from it because that is where the information is."
-    )
+    print("\naxis angle is between the new rotation axis and the one the turntable shares")
 
 
 def main() -> None:

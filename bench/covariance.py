@@ -99,10 +99,8 @@ def main() -> None:
 
     n_motions = len(_poses(np.random.default_rng(0)).motions("all"))
     print(
-        f"\nall-pairs uses {n_motions} motions built from {N_SHOTS} shots. The independent "
-        f"information is worth {N_SHOTS - 1} of them, so treating the residuals as independent "
-        f"overstates the evidence by about sqrt({n_motions}/{N_SHOTS - 1}) = "
-        f"{np.sqrt(n_motions / (N_SHOTS - 1)):.2f}x."
+        f"\n{N_SHOTS} shots make {n_motions} motions, {N_SHOTS - 1} of them independent. "
+        f"sqrt({n_motions}/{N_SHOTS - 1}) = {np.sqrt(n_motions / (N_SHOTS - 1)):.2f}"
     )
 
 
