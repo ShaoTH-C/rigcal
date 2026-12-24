@@ -22,7 +22,7 @@ THEMES = {
 SERIES = (
     ("condition", "s", "condition number, rigcal check"),
     ("trans", "o", "translation error of X"),
-    ("residual", "^", "residual of AX = XB"),
+    ("residual", "^", "residual of AX = ZB"),
 )
 
 
@@ -76,7 +76,7 @@ def main() -> None:
         path = Path(args.out) / f"conditioning_{theme}.png"
         draw(m, theme, path)
         print(path)
-    print(", ".join(f"{name} {m[name].max() / m[name].min():.2f}x" for name, _, _ in SERIES))
+    print(", ".join(f"{name} {m[name][-1] / m[name][0]:.2f}x" for name, _, _ in SERIES))
 
 
 if __name__ == "__main__":
