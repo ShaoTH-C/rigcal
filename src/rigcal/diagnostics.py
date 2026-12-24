@@ -58,7 +58,7 @@ RANK_TOL = 1e-9
 """Degenerate sets give 4e-16, the worst observable one 8e-4"""
 
 CONGRUENCE_RATIO = 4.0
-"""The worst of 6400 clean sessions gave 2.75, the weakest broken one 13.3"""
+"""The worst of 540 clean sessions gave 2.05, the weakest broken one 13.3"""
 
 
 def _axes_angles(T: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -446,8 +446,7 @@ def degeneracies(motions: MotionSet, noise: SensorNoise | None = None) -> tuple[
                 "warning",
                 f"median motion angle {np.degrees(median):.1f} deg is below "
                 f"{np.degrees(WEAK_ANGLE_RAD):.0f} deg",
-                "Rotate further between shots. The translation error is about 3.5x that of a "
-                "120 deg set at the same noise.",
+                "Rotate further between shots.",
             )
         )
 
