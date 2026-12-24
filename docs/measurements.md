@@ -44,6 +44,20 @@ Dornaika and Horaud's method needs the quaternion signs sorted out first. Withou
 squares, where the length unit acts as a weight, and breaks down once the lengths are inflated by 1e9.
 (`tests/test_pose_solvers.py`)
 
+## error bar
+
+15 shots, 400 runs, and 0.02 deg / 0.1 mm of noise on the robot. (`bench/covariance.py`)
+
+```
+case                            NEES      claimed   actual    understated  verdict
+                                target 6  1-sig mm  1-sig mm           by
+AX=ZB   sigma as given             13.09     0.194     0.298        1.54x  overconfident
+AX=ZB   sigma transported           5.85     0.252     0.247        0.98x     consistent
+AX=XB   sigma as given            210.28     0.050     0.297        5.93x  overconfident
+AX=XB   transported, (J'WJ)^-1     44.17     0.093     0.247        2.65x  overconfident
+AX=XB   transported, sandwich       5.83     0.252     0.247        0.98x     consistent
+```
+
 ## broken sessions
 
 A valid motion turns through the same angle on both sides whatever the mount is, so `check` compares
