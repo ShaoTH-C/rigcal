@@ -499,16 +499,14 @@ def _add_noise(p: argparse.ArgumentParser, robot: bool) -> None:
         type=float,
         default=0.0,
         metavar="D",
-        help="1-sigma orientation error of the forward kinematics, at the flange (default: 0). "
-        "Around 0.15 for an industrial arm against a laser tracker",
+        help="1-sigma orientation error of the forward kinematics, at the flange (default: 0)",
     )
     p.add_argument(
         "--robot-trans-mm",
         type=float,
         default=0.0,
         metavar="MM",
-        help="1-sigma position error of the forward kinematics (default: 0). Around 0.35 for "
-        "an industrial arm",
+        help="1-sigma position error of the forward kinematics (default: 0)",
     )
 
 
