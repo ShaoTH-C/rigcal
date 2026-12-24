@@ -214,7 +214,8 @@ def repeatability(poses, sigma) -> None:
     # drops motions under 17 deg, which here is most of them
     del fits["tsai_filtered"]
     fits |= {name: (lambda p, f=f: f(p)[0]) for name, f in ax_zb.SOLVERS.items()}
-    fits["rigcal.solve"] = lambda p: fit(p, sigma).X
+    fits["rigcal.solve, noise stated"] = lambda p: fit(p, sigma).X
+    fits["rigcal.solve, no noise given"] = lambda p: rigcal.solve(p).X
     columns = []
     for size, splits in ((SHOTS, SPLITS), (2 * SHOTS, 2 * SPLITS)):
         pairs = list(disjoint(len(poses), size, splits))

@@ -160,17 +160,18 @@ sigma per axis from the residuals and passes them as `cam_cov`. In the last row 
 How far apart the two calibrations land, rms:
 
 ```
-              20 shots        40 shots
-                   deg    mm       deg    mm
-tsai             0.379  21.6     0.261  15.8
-park             0.379  21.6     0.260  15.8
-horaud           0.624  22.9     0.402  17.7
-andreff          0.347  27.7     0.238  20.1
-daniilidis       0.453  25.6     0.282  16.6
-shah             0.379  20.4     0.261  14.9
-li               0.357  21.1     0.246  14.2
-dornaika         0.379  20.4     0.261  14.9
-rigcal.solve     0.296  15.1     0.222  12.0
+                              20 shots        40 shots
+                                   deg    mm       deg    mm
+tsai                             0.379  21.6     0.261  15.8
+park                             0.379  21.6     0.260  15.8
+horaud                           0.624  22.9     0.402  17.7
+andreff                          0.347  27.7     0.238  20.1
+daniilidis                       0.453  25.6     0.282  16.6
+shah                             0.379  20.4     0.261  14.9
+li                               0.357  21.1     0.246  14.2
+dornaika                         0.379  20.4     0.261  14.9
+rigcal.solve, noise stated       0.296  15.1     0.222  12.0
+rigcal.solve, no noise given     0.391  21.0     0.259  14.3
 ```
 
 Shots picked by `greedy_plan` from one half of the session against random ones from the same half,

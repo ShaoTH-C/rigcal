@@ -131,9 +131,9 @@ least squares ends up 73.1 mm off and `rigcal.solve(poses, "msac")` 0.36 mm.
 
 `bench/usda.py` downloads a [public recording](https://doi.org/10.15482/USDA.ADC/1340592) of a
 VS-6577GM-B with a camera on the flange, 88 shots of a checkerboard at 1.6 to 2.1 m. Two calibrations
-from 20 different shots each land 15.1 mm apart with rigcal and 20.4 to 27.7 mm apart with the closed
-forms. Five shots picked by the planner end up 14.5 mm (median) from the calibration of the other half
-of the recording, five random ones 26.4 mm.
+from 20 different shots each land 15.1 mm apart with rigcal and the noise stated, 20.4 to 27.7 mm
+apart with the closed forms. Five shots picked by the planner end up 14.5 mm (median) from the
+calibration of the other half of the recording, five random ones 26.4 mm.
 
 All tables are in [docs/measurements.md](docs/measurements.md), with the script that prints each one.
 
