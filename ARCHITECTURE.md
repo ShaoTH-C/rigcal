@@ -23,8 +23,8 @@ opposite directions, `io.py` has an adapter for each.
 - Uncertainty is a right (body) perturbation, `T = T_mean @ exp(xi)`. For a camera mount that puts
   the sigmas along the camera's own axes. `se3.adjoint` converts to the left convention that most
   papers print.
-- Angles are radians and lengths are metres everywhere inside. Degrees and millimetres appear only
-  in `NoiseModel`, `SensorNoise` and printed reports.
+- Angles are radians and lengths are metres, unless a name ends in `_deg` or `_mm`. `metrics.eR2`,
+  `metrics.cycle_error` and `Calibration.sigma` return degrees and millimetres.
 
 ## modules
 
@@ -56,7 +56,7 @@ through `camera.py`, adds noise to the corners and runs the solve in `pnp.py`.
 The README has the papers behind the solvers. For the uncertainty:
 
 - Barfoot & Furgale 2014, *Associating uncertainty with three-dimensional poses*, IEEE T-RO 30(3)
-- Sola, Deray & Atchuthan 2018, *A micro Lie theory for state estimation in robotics*,
+- Solà, Deray & Atchuthan 2018, *A micro Lie theory for state estimation in robotics*,
   arXiv:1812.01537
 - Nguyen & Pham 2018, *On the covariance of X in AX = XB*, IEEE T-RO 34(6)
 - Bar-Shalom, Li & Kirubarajan 2001, *Estimation with applications to tracking and navigation*

@@ -37,7 +37,7 @@ It is a library and a command line tool on top of numpy and scipy:
 
 A calibration is usually judged by its residual. Here 12 shots with the same camera noise turn about
 axes that lie in a narrower and narrower cone. Over the sweep the residual changes by 1.03x and the
-translation error by 8.4x. The condition number that `rigcal check` prints changes by 30.7x.
+translation error by 7.8x. The condition number that `rigcal check` prints changes by 30.7x.
 
 When all axes are parallel, as on a turntable or a SCARA arm, the methods of Tsai, Park and Horaud
 lose the rotation as well: even on noise-free shots the median error of each is over 60 deg.
@@ -95,6 +95,7 @@ mle  eye_in_hand  20 shots
   gripper_T_cam  t = [ 0.03337  0.07464 -0.05593] m   rot = 158.517 deg
   base_T_target  t = [ 0.40366 -0.00884  0.20025] m
   1-sigma   0.180 0.181 0.225 mm   0.0110 0.0109 0.0213 deg   (cam axes)
+  converged in 8 iterations
 ```
 
 `cal.X` is the 4x4 transform and `cal.cov` its 6x6 covariance, translation first, in m² and rad².

@@ -1,8 +1,9 @@
 # measurements
 
 Each table is printed by a seeded script in `bench/`. `python bench/run_all.py` runs all of them
-except the real arm, `bench/figure.py` and `bench/ring.py` draw the pictures in the README. The
-simulated camera has 0.05 deg / 0.5 mm of noise unless it says otherwise.
+except the real arm. `bench/figure.py` and `bench/ring.py` draw the chart and the animation in the
+README, they need `pip install -e ".[plot]"`. The simulated camera has 0.05 deg / 0.5 mm of noise
+unless it says otherwise.
 
 ## spread of the rotation axes
 
@@ -40,7 +41,7 @@ the others return does not satisfy the equation. Park's rotation and the 1228 mm
 rounding, another machine prints other numbers there.
 
 Dornaika and Horaud's method needs the quaternion signs sorted out first. Without that it returns
-`R_X` 180 deg out on 181 of 200 clean 12-shot sessions. Li's puts rotations and lengths into one least
+`R_X` 180 deg out on 38 of 40 clean 12-shot sessions. Li's puts rotations and lengths into one least
 squares, where the length unit acts as a weight, and breaks down once the lengths are inflated by 1e9.
 (`tests/test_pose_solvers.py`)
 
@@ -71,9 +72,6 @@ one flipped shot       5.956        84.2x  screw_incongruent
 two shots swapped     30.919       437.3x  screw_incongruent
 one frame dropped     67.488       954.4x  screw_incongruent
 ```
-
-The last row is the common one: `glob()` sorts `img_10` before `img_2`, and the poses and the
-images go out of step.
 
 After the solve, the residuals are held against the noise you stated:
 
@@ -210,7 +208,7 @@ subpix 5   0.123  1.45 image56  1080 +- 14  -11.1   0.5   1.3
 sector     0.080  0.14 image54   1059 +- 6  -18.6  -6.8  39.3
 ```
 
-In the middle row two corners under the clip of the clipboard landed 8 px out in image56, and `msac`
+In the middle row two corners under the clip of the clipboard landed 7 px out in image56, and `msac`
 throws that shot out.
 
 Against the table in [Tabb and Ahmad Yousef's paper](https://arxiv.org/abs/1907.12425), Shah's method
