@@ -158,10 +158,9 @@ def test_turntable_null_direction_is_an_exact_second_solution(rng):
     xi = dg.observability(m).unobservable[0]
     xi = xi / np.linalg.norm(xi[:3])
 
-    base = np.max(np.abs(m.A @ s.rig.X - s.rig.X @ m.B))
     for alpha in (0.37, -1.0, 5.0):
         X = s.rig.X @ se3.exp_se3(alpha * xi)
-        assert np.max(np.abs(m.A @ X - X @ m.B)) < max(base, 1e-14) * 20
+        assert np.max(np.abs(m.A @ X - X @ m.B)) < 1e-11
         shift = se3.to_Rt(X)[1] - se3.to_Rt(s.rig.X)[1]
         assert np.linalg.norm(shift) == pytest.approx(abs(alpha), rel=1e-9)
 

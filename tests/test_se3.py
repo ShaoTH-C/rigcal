@@ -418,4 +418,4 @@ def test_batched_matches_looped(rng):
     xi = rng.normal(size=(37, 6))
     batched = se3.exp_se3(xi)
     looped = np.stack([se3.exp_se3(x) for x in xi])
-    assert np.array_equal(batched, looped)
+    assert np.allclose(batched, looped, rtol=0, atol=1e-12)

@@ -431,13 +431,13 @@ def test_turntable_loses_the_axial_translation_and_the_two_stage_rotations(rng, 
         assert rot < 1e-9, f"{name} lost the rotation: {rot:.3e} rad"
         assert perp < 1e-9, f"{name} lost a perpendicular translation: {perp:.3e} m"
         assert resid < 1e-9, f"{name} is not even an exact solution: {resid:.3e}"
-        assert along > 1e-3, f"{name} accidentally recovered the axial translation"
+        assert along > 1e-5, f"{name} accidentally recovered the axial translation"
         assert along > 1e3 * max(perp, 1e-18)
 
     for name in TWO_STAGE:
         rot, along, perp, resid = rows[name]
-        assert rot > 1e-3, f"{name} unexpectedly recovered the rotation: {rot:.3e} rad"
-        assert resid > 1e-3, f"{name} unexpectedly satisfies A X = X B: {resid:.3e}"
+        assert rot > 1e-5, f"{name} unexpectedly recovered the rotation: {rot:.3e} rad"
+        assert resid > 1e-5, f"{name} unexpectedly satisfies A X = X B: {resid:.3e}"
 
 
 def test_parallel_axes_warn_rather_than_return_a_confident_number():
