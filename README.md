@@ -13,7 +13,7 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/ring_dark.webp">
-  <img src="docs/img/ring_light.webp" width="900" alt="cameras in a ring around a checkerboard, and the region the camera mount can be in, before and after two planned views">
+  <img src="docs/img/ring_light.webp" width="900" alt="View planning">
 </picture>
 
 The cameras in the ring (blue) all turn about one vertical axis, so the calibration cannot say where
@@ -32,7 +32,7 @@ It is a library and a command line tool on top of numpy and scipy:
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/img/conditioning_dark.png">
-  <img src="docs/img/conditioning_light.png" width="620" alt="condition number, translation error and residual while the rotation axes close up">
+  <img src="docs/img/conditioning_light.png" width="620" alt="Axis alignment">
 </picture>
 
 A calibration is usually judged by its residual. Here 12 shots with the same camera noise turn about
@@ -46,7 +46,7 @@ lose the rotation as well: even on noise-free shots the median error of each is 
 
 | `eye_in_hand` | `eye_to_hand` |
 |---|---|
-| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/eye_in_hand_dark.svg"><img src="docs/img/eye_in_hand_light.svg" width="420" alt="camera on the gripper, board on the table"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/eye_to_hand_dark.svg"><img src="docs/img/eye_to_hand_light.svg" width="420" alt="camera on a stand, board in the gripper"></picture> |
+| <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/eye_in_hand_dark.svg"><img src="docs/img/eye_in_hand_light.svg" width="420" alt="Gripper camera"></picture> | <picture><source media="(prefers-color-scheme: dark)" srcset="docs/img/eye_to_hand_dark.svg"><img src="docs/img/eye_to_hand_light.svg" width="420" alt="Fixed camera"></picture> |
 | The camera is on the gripper and the board stays where it is. X is `gripper_T_cam`, Z is `base_T_target`. | The camera stands beside the robot and the gripper holds the board. X is `gripper_T_target`, Z is `base_T_cam`. |
 
 rigcal solves for the red arrows. The other two are the input for every shot, `base_T_gripper` from the
